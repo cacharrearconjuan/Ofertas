@@ -104,7 +104,7 @@
   "ia": {
     "activa": true,
     "max_llamadas_ronda": 4,
-    "segundos_ronda": 75,
+    "segundos_ronda": 95,
     "_nota": "Primero FreeLLMAPI por la pasarela super-ia (secretos SUPER_IA_URL + SUPER_IA_KEY, los mismos que radar-scene); si falla, Groq (GROQ_API_KEY) y OpenRouter (OPENROUTER_API_KEY). Sin ninguno, el mensaje de comprobar sale sin IA.",
     "proveedores": [
       {

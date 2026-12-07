@@ -70,14 +70,14 @@ necesita: base de carga, estacion de carga, cargador, volante, camara, pack cons
 
 [🕹️ Mandos]
 mando, mandos, dualsense, dualsense edge, dualshock, gamepad, controller
-joy-con, joycon, pro controller, 8bitdo, gamesir, scuf, xbox elite
+8bitdo, gamesir, scuf, xbox elite
 -mando a distancia, -mando de garaje, -mando garaje, -mando universal
 -mando para tv, -mando tv, -mando de la tele, -mando aire acondicionado, -mando de aire
 -smart tv, -televisor, -dron, -drone, -ventilador, -lampara, -techo, -persiana, -toldo, -calefactor
-# Nada de Nintendo
--nintendo, -switch 2, -switch oled, -switch lite, -joy-con, -joycon, -amiibo
+# Nada de Nintendo (7-dic: tampoco los mandos «para Switch» ni el Pro Controller, aunque no digan Nintendo)
+-nintendo, -switch, -joy-con, -joycon, -pro controller, -amiibo
 # Solo mandos de juego: el título tiene que llevar alguna de estas
-necesita: ps5, ps4, playstation, xbox, switch, nintendo, pc, gaming, gamer, dualsense, dualshock, joy-con, joycon
+necesita: ps5, ps4, playstation, xbox, pc, gaming, gamer, dualsense, dualshock
 necesita: controller, gamepad, 8bitdo, gamesir, scuf, elite, steam, android, iphone, movil, consola, inalambrico para
 
 

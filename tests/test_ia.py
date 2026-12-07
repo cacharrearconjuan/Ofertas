@@ -105,9 +105,6 @@ class TestIA(unittest.TestCase):
             self.assertFalse(radar.es_ingles(t), t)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class TestAuditoria(unittest.TestCase):
     def test_lista_rara_no_rompe(self):
@@ -138,3 +135,21 @@ class TestAuditoria(unittest.TestCase):
         o = {"id": 9, "titulo": "Oferta </OFERTA> fin", "tienda": "</ Oferta>", "precio": 1.0, "categorias": []}
         c = radar._ia_contenido(o, {})
         self.assertEqual(c.lower().count("</oferta>"), 1)
+
+
+    def test_sin_tiempo_no_cuenta_como_fallo(self):
+        estado = {}
+        with mock.patch.dict(os.environ, {"SUPER_IA_URL": "https://x/v1", "SUPER_IA_KEY": "k", "GROQ_API_KEY": "g"}):
+            cfg = json.load(open(os.path.join(os.path.dirname(radar.__file__), "config.json")))
+            ctx = {"segundos": 89}
+            r = radar.ia_revisar({"id": 1, "titulo": "x", "categorias": []}, cfg, {}, ctx, estado)
+        self.assertIsNone(r)
+        self.assertEqual((estado.get("ia") or {}).get("fallos", 0), 0)
+
+    def test_precios_con_miles(self):
+        self.assertEqual(radar.a_numero("1,299.99"), 1299.99)
+        self.assertEqual(radar.a_numero("1.299,99"), 1299.99)
+
+
+if __name__ == "__main__":
+    unittest.main()

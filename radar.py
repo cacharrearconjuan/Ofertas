@@ -239,8 +239,8 @@ def a_numero(valor) -> float | None:
     s = str(valor).strip().replace("€", "").replace("EUR", "").replace("\xa0", "").strip()
     if not s:
         return None
-    if "," in s and "." in s:          # 1.299,99
-        s = s.replace(".", "").replace(",", ".")
+    if "," in s and "." in s:          # 1.299,99 (España) o 1,299.99 (Keepa en inglés): manda el último
+        s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
     elif "," in s:                      # 29,99
         s = s.replace(",", ".")
     elif re.fullmatch(r"\d{1,3}(?:\.\d{3})+", s):  # 1.299
@@ -1158,6 +1158,7 @@ def vigilar_precios(cfg: dict, estado: dict, silencioso: bool):
             telegram(f"👀 <b>Vigilando precio</b>\n<b>{e(nombre)}</b>\n💶 <b>{formatear_precio(actual)}</b> ({quien})\n"
                      f"Te aviso si baja de este precio.", silencioso, foto=[buf.getvalue()], botones=btns)
             log(f"  Vigilar {asin}: referencia {actual}")
+            guardar_json(RUTA_ESTADO, estado)
             continue
         d["ultimo"] = actual
         # 7-dic: una caída de más del 70 % suele ser un fallo del OCR: se confirma en la lectura siguiente
@@ -1174,6 +1175,7 @@ def vigilar_precios(cfg: dict, estado: dict, silencioso: bool):
                           silencioso, foto=[buf.getvalue()], botones=btns)
             if ok or not os.environ.get("TELEGRAM_TOKEN"):
                 d["referencia"] = actual   # la próxima vez avisa solo si baja todavía más
+                guardar_json(RUTA_ESTADO, estado)   # 7-dic: si el job se corta, no se repite
             d["minimo"] = min(d.get("minimo", actual), actual)
         log(f"  Vigilar {asin}: {actual} (referencia {d['referencia']})")
     for asin in [a for a in datos if a not in {p["asin"] for p in productos}]:
@@ -1909,6 +1911,7 @@ def ia_revisar(o: dict, cfg: dict, cats_por_id: dict, ctx: dict, estado: dict) -
     ctx["llamadas"] = ctx.get("llamadas", 0) + 1     # 7-dic: cuenta ofertas revisadas, no intentos
     contenido = _ia_contenido(o, cats_por_id)
     motivos = []
+    intentado = False
     for p in proveedores:
         if ctx.get("segundos", 0) + p.get("timeout", 30) > conf.get("segundos_ronda", 75) + 15:
             motivos.append(f"{p['nombre']}: sin tiempo")
@@ -1917,6 +1920,7 @@ def ia_revisar(o: dict, cfg: dict, cats_por_id: dict, ctx: dict, estado: dict) -
         if host in ctx.setdefault("caidos", set()):
             continue                 # ese servicio ya tardó o no conectó en esta ronda: no esperar otra vez
         t0 = time.time()
+        intentado = True
         try:
             out = _ia_pedir(p, contenido)
         except _FalloIA as ex:
@@ -1936,6 +1940,9 @@ def ia_revisar(o: dict, cfg: dict, cats_por_id: dict, ctx: dict, estado: dict) -
             "veredicto": _ia_limpio(out.get("veredicto"), 170),
             "encaja": not (out.get("encaja") is False or str(out.get("encaja")).lower() == "false"),
         }
+    if not intentado:                # no quedaba tiempo en la ronda: no cuenta como fallo de la IA
+        log(f"  IA: sin tiempo en esta ronda ({'; '.join(motivos)[:120]})")
+        return None
     # Ninguno respondió: solo motivos propios (el estado y los logs son públicos)
     ctx["fallos"] = ctx.get("fallos", 0) + 1
     st["fallos"] = st.get("fallos", 0) + 1
@@ -2485,6 +2492,7 @@ def keepa_rss(cfg, estado, silencioso, destacadas, avisados, cats_por_id) -> int
             cuerpo += f"\n<i>{e(resumen[:200])}</i>"
         if telegram(cuerpo, silencioso, foto=[keepa_grafica_bytes(asin)] if asin else None, botones=botones(s)):
             enviados += 1
+            guardar_json(RUTA_ESTADO, estado)   # 7-dic: si el job se corta, no se repite
             time.sleep(3)
     log(f"Keepa RSS: {len(items)} entradas, {len(nuevos)} nuevas, {enviados} avisos")
     return enviados
@@ -2599,7 +2607,8 @@ def atender_comandos(estado: dict) -> int:
         if palabra not in ("/vigilar", "/dejar", "/lista", "/ayuda", "/start") and not (privado and RE_URL.search(texto)):
             continue
         cambia = palabra in ("/vigilar", "/dejar") or (privado and not palabra)
-        if str(chat.get("id")) != str(grupo) or cambia:  # por privado, o para cambiar la lista: solo admins
+        anonimo = str((msg.get("sender_chat") or {}).get("id")) == str(grupo)   # admin anónimo del grupo
+        if (str(chat.get("id")) != str(grupo) or cambia) and not anonimo:  # privado o cambios: solo admins
             okm, _, r = telegram_api("getChatMember", {"chat_id": grupo, "user_id": (msg.get("from") or {}).get("id")})
             if not okm or (r.get("result") or {}).get("status") not in ("creator", "administrator"):
                 continue
@@ -2651,10 +2660,10 @@ def responder_comando(estado: dict, palabra: str, texto: str) -> str:
     if asin in {p["asin"] for p in lista}:
         return f"Ya lo estoy vigilando ({e(asin)})."
     nombre = re.sub(r"\s+", " ", RE_URL.sub(" ", resto)).strip() or None
+    if len(lista) >= 30:
+        return "Ya vigilo 30 productos, que es el máximo. Quita alguno con /dejar."
     if asin in quitados:
         quitados.remove(asin)
-    if len(productos_vigilados(estado)) >= 30:
-        return "Ya vigilo 30 productos, que es el máximo. Quita alguno con /dejar."
     if asin not in {p["asin"] for p in productos_vigilados(estado)}:
         extra.append({"asin": asin, "nombre": (nombre or "")[:80] or None})
     return f"✅ Vigilo {e(nombre or asin)}. En unos minutos te mando su precio de ahora y te aviso si baja."
