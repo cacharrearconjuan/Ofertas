@@ -237,6 +237,8 @@ rtx, radeon, tarjeta grafica, geforce, re:\brtx\s?50\d0\b
 
 
 [🎧 Auriculares]
+# 7-dic-2026: solo con 300° o más (llegaban demasiados). También los errores de precio esperan a 300°.
+grados: 300
 auriculares, auricular, headset, cascos gaming, pulse 3d, pulse elite, pulse explore
 airpods, galaxy buds, sony wh, sony wf
 # Nada de Nintendo

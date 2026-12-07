@@ -2318,6 +2318,8 @@ def _vale_para_radar(p: dict, cats, excluir_global, precio_min: float) -> bool:
 def radar_eurtb(cfg, estado, cats, excluir_global, silencioso, destacadas, avisados, cats_por_id) -> int:
     conf = cfg.get("radar_eurtb") or {}
     if not conf.get("activo") or not conf.get("url"):
+        if estado.pop("radar_eurtb", None) is not None:      # apagado: fuera su historial (el estado es público)
+            log("Radar €/TB apagado: historial borrado del estado")
         return 0
     st = estado.setdefault("radar_eurtb", {"ultima": 0, "p": {}})
     ahora = time.time()

@@ -64,8 +64,8 @@
     "grados_minimos": 100
   },
   "radar_eurtb": {
-    "_ayuda": "Vigila cada hora todo el almacenamiento de Amazon.es (storagediskprices.com) y avisa cuando un disco baja de golpe: al menos bajada_minima % por debajo de su precio de los últimos días y su precio más bajo desde que se vigila.",
-    "activo": true,
+    "_ayuda": "APAGADO el 7-dic-2026: storagediskprices.com/es dejó de actualizar los precios (19 días sin ningún cambio). Para volver a encenderlo, activo: true. Vigila cada hora todo el almacenamiento de Amazon.es (storagediskprices.com) y avisa cuando un disco baja de golpe: al menos bajada_minima % por debajo de su precio de los últimos días y su precio más bajo desde que se vigila.",
+    "activo": false,
     "url": "https://storagediskprices.com/es",
     "cada_min": 60,
     "bajada_minima": 15,
