@@ -105,8 +105,17 @@
     "activa": true,
     "max_llamadas_ronda": 4,
     "segundos_ronda": 75,
-    "_nota": "Necesita el secreto GROQ_API_KEY (u OPENROUTER_API_KEY, o SUPER_IA_URL + SUPER_IA_KEY). Sin ninguno, el mensaje de comprobar sale sin IA.",
+    "_nota": "Primero FreeLLMAPI por la pasarela super-ia (secretos SUPER_IA_URL + SUPER_IA_KEY, los mismos que radar-scene); si falla, Groq (GROQ_API_KEY) y OpenRouter (OPENROUTER_API_KEY). Sin ninguno, el mensaje de comprobar sale sin IA.",
     "proveedores": [
+      {
+        "nombre": "freellm",
+        "url_env": "SUPER_IA_URL",
+        "key_env": "SUPER_IA_KEY",
+        "pasarela": true,
+        "modelo": "freellm",
+        "timeout": 45,
+        "max_tokens": 2500
+      },
       {
         "nombre": "groq",
         "url": "https://api.groq.com/openai/v1",
@@ -136,15 +145,6 @@
         "modelo": "openrouter/free",
         "timeout": 45,
         "max_tokens": 2000
-      },
-      {
-        "nombre": "super-ia",
-        "url_env": "SUPER_IA_URL",
-        "key_env": "SUPER_IA_KEY",
-        "pasarela": true,
-        "modelo": "auto",
-        "timeout": 60,
-        "max_tokens": 4000
       }
     ]
   }

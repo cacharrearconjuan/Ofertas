@@ -255,18 +255,22 @@ Debajo de cada aviso de Chollometro (o de HardZone y Ofertitas), el bot manda **
 
 **Al reenviar el aviso, este mensaje no va**, así que en tu grupo no aparece Chollometro. El aviso sale primero y nunca espera a la IA. Si la IA falla o tarda, el mensaje sale igual, sin la revisión.
 
-**IA que usa** (`config.json` → `ia`, la misma de radar-scene):
+**IA que usa** (`config.json` → `ia`, la misma de radar-scene; actualizado el 7-dic-2026):
 
-1. **Groq**, `openai/gpt-oss-20b`. Tiene su propio cupo, distinto del modelo 120b que usa radar-scene, así que no se quitan cupo entre los dos bots. Si se queda sin cupo, prueba `openai/gpt-oss-120b`.
-2. **OpenRouter**, si existe el secreto `OPENROUTER_API_KEY`.
-3. **La pasarela super-ia**, si existen `SUPER_IA_URL` y `SUPER_IA_KEY`.
+1. **FreeLLMAPI por la pasarela super-ia** (modelo `freellm`), si existen los secretos `SUPER_IA_URL` y `SUPER_IA_KEY`. Detrás hay varios modelos gratis (Groq, NVIDIA, OpenRouter, Cloudflare, Z.ai) y FreeLLMAPI elige el que mejor responde.
+2. **Groq**, `openai/gpt-oss-20b` (y `openai/gpt-oss-120b` si se queda sin cupo), si existe `GROQ_API_KEY`.
+3. **OpenRouter**, si existe `OPENROUTER_API_KEY`.
+
+**Siempre en castellano:** si una IA contesta en inglés, se descarta y se pide a la siguiente; las condiciones o avisos sueltos en inglés no se copian.
 
 **Límites:**
 - Como mucho 4 llamadas y 75 s por ronda.
 - Tras 3 fallos seguidos descansa 30 minutos.
-- Si un servicio tarda o no conecta, en esa ronda no se le vuelve a esperar.
+- Si un servicio tarda, no conecta o rechaza la clave, en esa ronda no se le vuelve a esperar.
 
-**Para activarla** hace falta el secreto **`GROQ_API_KEY`** en este repositorio: GitHub → Ofertas → *Settings* → *Secrets and variables* → *Actions* → *New repository secret*. Puedes usar la misma clave que en radar-scene. Sin secretos, el mensaje sale con el botón y sin IA.
+**Para activarla**, crea en este repositorio los secretos **`SUPER_IA_URL`** y **`SUPER_IA_KEY`** con los **mismos valores que en radar-scene** (GitHub no deja ver un secreto ya guardado: la URL es la de tu Funnel, `https://super-ia.…ts.net`, y la clave es la línea `GH_ACTIONS_KEY` del `.env` de la LXC): GitHub → Ofertas → *Settings* → *Secrets and variables* → *Actions* → *New repository secret*. Opcional, de respaldo: `GROQ_API_KEY` (la misma de radar-scene). Sin secretos, el mensaje sale con el botón y sin IA.
+
+> La clave de la pasarela tiene un tope de 300 peticiones al día **entre los dos bots**. Este usa como mucho una por aviso (unos 15-25 al día), así que sobra.
 
 **Para apagar el mensaje:** `config.json` → `comprobar` → `activo: false`. **Para apagar solo la IA:** `ia` → `activa: false`.
 
