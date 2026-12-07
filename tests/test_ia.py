@@ -151,5 +151,18 @@ class TestAuditoria(unittest.TestCase):
         self.assertEqual(radar.a_numero("1.299,99"), 1299.99)
 
 
+    def test_amazon_de_otro_pais(self):
+        s = {"titulo": "SSD", "tienda": "Amazon", "destino": "https://www.amazon.de/dp/B0ABCDEFGH?x=1", "asin": "B0ABCDEFGH"}
+        with mock.patch.object(radar, "buscar_asin", lambda s: "B0ABCDEFGH"), \
+                mock.patch.object(radar, "keepa_veredicto", lambda *a: {"texto": "x", "nivel": "verde"}):
+            radar.enriquecer_amazon(s, {"afiliados": {"amazon_tag": "cacharrear0b-21"}})
+        self.assertEqual(s["destino"], "https://www.amazon.de/dp/B0ABCDEFGH")
+        self.assertNotIn("afiliado", s)
+
+    def test_frase_tecnica_en_castellano(self):
+        self.assertFalse(radar.es_ingles("Adaptador USB-C plug and play"))
+        self.assertTrue(radar.es_ingles("Fixed crash on boot when loading"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -160,7 +160,9 @@ necesita: re:\d{1,2}([.,]\d)?\s*("|”|pulg)
 # Que no se cuelen los discos sueltos («Disco duro externo portátil», «SSD para portátil y sobremesa»,
 # «SSD 2,5 pulgadas SATA», «7400 MB/s»...): ningún ordenador lleva estas palabras en el título
 -disco duro, -disco externo, -disco interno, -disco ssd, -disco solido, -estado solido, -estado solida, -solid state
--externo, -externa, -interno, -interna, -sata, -pcie, -2280, -2230, -2242, -game drive, -desk drive, -accesorios
+-externo, -externa, -interno, -interna, -2280, -2230, -2242, -game drive, -desk drive, -accesorios
+# «SSD PCIe» o «SATA» solo echan fuera si el título no lleva piezas de ordenador (7-dic: «Portátil … 16GB RAM … SSD PCIe» sí entra)
+-re:^(?!.*\b(ram|ddr\d|intel|ryzen|core i\d|core ultra|rtx|radeon|snapdragon|geforce)\b).*\b(pcie|sata)\b
 -re:\d\s?mb ?/ ?s
 
 [🖥️ PC de sobremesa y mini PC]
@@ -178,7 +180,9 @@ necesita: re:\bm[1-5]( pro| max| ultra)?\b
 # Que no se cuelen los discos sueltos («Disco duro externo portátil», «SSD para portátil y sobremesa»,
 # «SSD 2,5 pulgadas SATA», «7400 MB/s»...): ningún ordenador lleva estas palabras en el título
 -disco duro, -disco externo, -disco interno, -disco ssd, -disco solido, -estado solido, -estado solida, -solid state
--externo, -externa, -interno, -interna, -sata, -pcie, -2280, -2230, -2242, -game drive, -desk drive, -accesorios
+-externo, -externa, -interno, -interna, -2280, -2230, -2242, -game drive, -desk drive, -accesorios
+# «SSD PCIe» o «SATA» solo echan fuera si el título no lleva piezas de ordenador (7-dic: «Portátil … 16GB RAM … SSD PCIe» sí entra)
+-re:^(?!.*\b(ram|ddr\d|intel|ryzen|core i\d|core ultra|rtx|radeon|snapdragon|geforce)\b).*\b(pcie|sata)\b
 -re:\d\s?mb ?/ ?s
 
 
