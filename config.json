@@ -113,8 +113,8 @@
         "key_env": "SUPER_IA_KEY",
         "pasarela": true,
         "modelo": "freellm",
-        "timeout": 45,
-        "max_tokens": 2500
+        "timeout": 60,
+        "max_tokens": 3000
       },
       {
         "nombre": "groq",

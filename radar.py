@@ -1110,7 +1110,7 @@ def precio_keepa_ocr(asin: str) -> dict | None:
         g.crop((0, 0, g.width, max(20, int(g.height * 0.09)))).resize((g.width * 3, max(20, int(g.height * 0.09)) * 3)).save(cab)
         titulo = " ".join(_ocr(cab, "7").split())
     def buscar(etiqueta):
-        m = re.search(etiqueta + r"\W{0,6}€?\s?(\d{1,4}[.,]\d{2})", texto, re.I)
+        m = re.search(etiqueta + r"\W{0,6}€?\s?(\d{1,3}(?:[.,]\d{3})+[.,]\d{2}|\d{1,4}[.,]\d{2})", texto, re.I)
         return a_numero(m.group(1)) if m else None
     amazon, nuevo = buscar("amazon"), buscar("new")
     if amazon is None and nuevo is None:
@@ -1140,7 +1140,10 @@ def vigilar_precios(cfg: dict, estado: dict, silencioso: bool):
             continue
         nombre = p["nombre"] or d.get("nombre") or r["titulo"] or asin
         d["nombre"] = nombre
-        actual = min(x for x in (r["amazon"], r["nuevo"]) if x)
+        validos = [x for x in (r["amazon"], r["nuevo"]) if x and x > 0]
+        if not validos:
+            continue
+        actual = min(validos)
         quien = "🟠 vendido por Amazon" if r["amazon"] and actual == r["amazon"] else "🏪 otro vendedor (nuevo)"
         enlace = f"https://www.amazon.es/dp/{asin}" + (f"?tag={urllib.parse.quote(tag)}" if tag else "")
         btns = [[{"text": "🛒 Amazon", "url": enlace}],
@@ -1157,6 +1160,13 @@ def vigilar_precios(cfg: dict, estado: dict, silencioso: bool):
             log(f"  Vigilar {asin}: referencia {actual}")
             continue
         d["ultimo"] = actual
+        # 7-dic: una caída de más del 70 % suele ser un fallo del OCR: se confirma en la lectura siguiente
+        if actual < d["referencia"] * 0.3:
+            if not (d.get("sospecha") and abs(d["sospecha"] - actual) <= actual * 0.05):
+                d["sospecha"] = actual
+                log(f"  Vigilar {asin}: {actual} parece un error de lectura; lo confirmo en la próxima")
+                continue
+        d.pop("sospecha", None)
         if actual < d["referencia"] - 0.009:
             pct = round((1 - actual / d["referencia"]) * 100)
             ok = telegram(f"📉 <b>BAJADA DE PRECIO</b>  ·  −{pct}%\n<b>{e(nombre)}</b>\n"
@@ -1451,7 +1461,9 @@ def _ya_llego(datos: dict, foto: bool) -> bool:
             ULTIMO_ID["m"] = max(ULTIMO_ID["m"], mid)
             log("  Telegram tardó en contestar, pero el aviso sí llegó: no se manda otra vez")
             return True
-        if ok:        # era otro mensaje del bot que no teníamos apuntado: no seguir tocando nada
+        if ok:        # era otro mensaje del bot que no teníamos apuntado: se le quitan los botones
+            _tg_simple("editMessageReplyMarkup", {"chat_id": datos["chat_id"], "message_id": mid,
+                                                  "reply_markup": {"inline_keyboard": []}})
             log(f"  Comprobación de envío: el mensaje {mid} era otro del bot; dejo de mirar")
             return False
         if "not found" in desc:
@@ -1704,7 +1716,7 @@ IA_SISTEMA = (
 IA_PROVEEDORES_DEFECTO = [
     # 7-dic: primero FreeLLMAPI (varios proveedores gratis detrás); el «auto» de la pasarela ya no se usa
     {"nombre": "freellm", "url_env": "SUPER_IA_URL", "key_env": "SUPER_IA_KEY", "pasarela": True,
-     "modelo": "freellm", "timeout": 45, "max_tokens": 2500},
+     "modelo": "freellm", "timeout": 60, "max_tokens": 3000},
     {"nombre": "groq", "url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY",
      "modelo": "openai/gpt-oss-20b", "timeout": 30, "max_tokens": 1200, "parametros": {"reasoning_effort": "low"}},
     {"nombre": "groq-120b", "url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY",
@@ -1757,8 +1769,14 @@ _PALABRA = re.compile(r"[a-záéíóúüñ']+")
 _ACENTOS = re.compile(r"[áéíóúñ¿¡]")
 
 
+_CITAS = re.compile(r"«[^»]*»|\"[^\"]*\"|“[^”]*”|\([^)]*\)")
+
+
 def es_ingles(texto) -> bool:
     t = str(texto or "").lower()
+    fuera = _CITAS.sub(" ", t)            # «The Last of Us», (Like New): se juzga lo de fuera
+    if fuera != t and len(_PALABRA.findall(fuera)) >= 3:
+        t = fuera
     palabras = _PALABRA.findall(t)
     if len(palabras) <= 3:
         if not palabras or _ACENTOS.search(t) or any(w in _ES for w in palabras):
@@ -1778,7 +1796,10 @@ def _ia_en_ingles(out: dict) -> bool:
         if isinstance(out.get(k), list):
             textos += out[k]
     textos = [str(t) for t in textos if t and len(_PALABRA.findall(str(t).lower())) >= 4]
-    return bool(textos) and sum(es_ingles(t) for t in textos) >= max(1, len(textos) / 3)
+    malos = sum(es_ingles(t) for t in textos)
+    if len(textos) <= 2:
+        return bool(textos) and malos == len(textos)        # con 1-2 textos, todos
+    return malos >= max(2, len(textos) / 3)
 
 
 def _ia_json(txt) -> dict | None:
@@ -1831,6 +1852,9 @@ def _ia_pedir(p: dict, contenido: str) -> dict:
     return out
 
 
+_RE_CIERRE = re.compile(r"</\s*(oferta|descripcion)", re.I)
+
+
 def _ia_contenido(o: dict, cats_por_id: dict) -> str:
     cats = ", ".join(cats_por_id[c]["nombre"] for c in o.get("categorias", []) if c in cats_por_id) or "tecnología"
     pr = o.get("precioreal") or {}
@@ -1846,6 +1870,11 @@ def _ia_contenido(o: dict, cats_por_id: dict) -> str:
         datos.append(f"Votos de la comunidad: {int(o['grados'])}°, {o.get('comentarios') or 0} comentarios")
     if pr.get("veredicto"):
         datos.append(f"PrecioReal dice: {pr['veredicto']}")
+    if (o.get("keepa_veredicto") or {}).get("texto"):
+        datos.append(f"Keepa dice: {o['keepa_veredicto']['texto']}")
+    otra = pr.get("otra_tienda") or {}
+    if otra.get("tienda") and otra.get("precio"):
+        datos.append(f"Precio en otra tienda (PrecioReal): {otra['tienda']}, {formatear_precio(otra['precio'])}")
     if pr.get("min_anterior"):
         datos.append(f"Mejor precio en chollos anteriores (PrecioReal): {formatear_precio(pr['min_anterior'])}"
                      + (f" ({_mes(pr['min_anterior_fecha'])})" if pr.get("min_anterior_fecha") else ""))
@@ -1854,10 +1883,10 @@ def _ia_contenido(o: dict, cats_por_id: dict) -> str:
         datos.append(f"Precio por TB: {formatear_precio(tb)}/TB")
     if o.get("error_precio"):
         datos.append("Puede ser un error de precio.")
-    desc = DESCRIPCIONES.get(str(o.get("id"))) or "(sin descripción)"
+    desc = DESCRIPCIONES.get(str(o.get("id"))) or quitar_html(o.get("descripcion") or "") or "(sin descripción)"
     # Título y tienda vienen de terceros: van dentro de <oferta>, y nadie puede cerrar las etiquetas
-    cuerpo = "\n".join(datos).replace("</oferta", "&lt;/oferta")
-    desc = desc[:2500].replace("</descripcion", "&lt;/descripcion")
+    cuerpo = _RE_CIERRE.sub(r"&lt;/\1", "\n".join(datos))
+    desc = _RE_CIERRE.sub(r"&lt;/\1", desc[:2500])
     return (f"Hoy: {datetime.now().strftime('%d/%m/%Y')}\n<oferta>\n{cuerpo}\n</oferta>\n"
             f"<descripcion>\n{desc}\n</descripcion>")
 
@@ -1877,17 +1906,17 @@ def ia_revisar(o: dict, cfg: dict, cats_por_id: dict, ctx: dict, estado: dict) -
     if ctx.get("llamadas", 0) >= conf.get("max_llamadas_ronda", 4) or \
             ctx.get("segundos", 0) >= conf.get("segundos_ronda", 75) or ctx.get("fallos", 0) >= 2:
         return None
+    ctx["llamadas"] = ctx.get("llamadas", 0) + 1     # 7-dic: cuenta ofertas revisadas, no intentos
     contenido = _ia_contenido(o, cats_por_id)
     motivos = []
     for p in proveedores:
         if ctx.get("segundos", 0) + p.get("timeout", 30) > conf.get("segundos_ronda", 75) + 15:
             motivos.append(f"{p['nombre']}: sin tiempo")
-            break
+            continue                     # uno más rápido de detrás puede caber todavía
         host = urllib.parse.urlparse(p["_url"]).netloc
         if host in ctx.setdefault("caidos", set()):
             continue                 # ese servicio ya tardó o no conectó en esta ronda: no esperar otra vez
         t0 = time.time()
-        ctx["llamadas"] = ctx.get("llamadas", 0) + 1
         try:
             out = _ia_pedir(p, contenido)
         except _FalloIA as ex:
@@ -1901,10 +1930,9 @@ def ia_revisar(o: dict, cfg: dict, cats_por_id: dict, ctx: dict, estado: dict) -
         st.pop("ultimo_error", None)
         return {
             "que_es": _ia_limpio(out.get("que_es"), 170),
-            "condiciones": [x for x in (_ia_limpio(c, 120) for c in (out.get("condiciones") or [])[:3]
-                                        if isinstance(out.get("condiciones"), list)) if x and not es_ingles(x)],
-            "ojo": [x for x in (_ia_limpio(c, 120) for c in (out.get("ojo") or [])[:3]
-                                if isinstance(out.get("ojo"), list)) if x and not es_ingles(x)],
+            "condiciones": [x for x in (_ia_limpio(c, 120) for c in _ia_lista(out.get("condiciones")))
+                            if x and not es_ingles(x)],
+            "ojo": [x for x in (_ia_limpio(c, 120) for c in _ia_lista(out.get("ojo"))) if x and not es_ingles(x)],
             "veredicto": _ia_limpio(out.get("veredicto"), 170),
             "encaja": not (out.get("encaja") is False or str(out.get("encaja")).lower() == "false"),
         }
@@ -1916,6 +1944,11 @@ def ia_revisar(o: dict, cfg: dict, cats_por_id: dict, ctx: dict, estado: dict) -
         st["pausa_hasta"] = int(ahora + 30 * 60)
     log(f"  IA sin respuesta útil: {st['ultimo_error']}")
     return None
+
+
+def _ia_lista(v) -> list:
+    """Hasta 3 elementos si la IA devolvió una lista; si devolvió otra cosa, nada (sin romper)."""
+    return v[:3] if isinstance(v, list) else []
 
 
 def _ia_limpio(v, n: int) -> str:
@@ -2245,7 +2278,9 @@ def descubrir(cfg) -> tuple[dict, int, int, int]:
                         if o.get(k) in (None, "") and h.get(k) not in (None, ""):
                             o[k] = h[k]
                 elif h.get("enlace") and h.get("titulo"):
-                    ofertas[hid] = {**h, "cats_rss": [], "descripcion": "", "fecha": None, "guid": ""}
+                    # 7-dic: los valores por defecto van DELANTE: antes se borraba la fecha (publishedAt)
+                    # y nunca se aplicaba max_antiguedad_horas
+                    ofertas[hid] = {"cats_rss": [], "descripcion": "", "fecha": None, "guid": "", **h}
         except Exception as ex:  # noqa: BLE001
             fallos += 1
             log(f"Listado {url}: ERROR {ex}")
@@ -2527,9 +2562,13 @@ def productos_vigilados(estado: dict) -> list[dict]:
     return lista
 
 
+RE_AMAZON_CORTO = re.compile(r"^https?://(?:www\.)?(?:amazon\.[a-z.]+|amzn\.[a-z]+|a\.co)/", re.I)
+
+
 def _asin_de_texto(texto: str) -> str | None:
     for u in RE_URL.findall(texto):
-        asin = extraer_asin(u) or extraer_asin(seguir_redirecciones(u))
+        # solo se siguen redirecciones de enlaces de Amazon (amzn.to, a.co…), no de cualquier web
+        asin = extraer_asin(u) or (extraer_asin(seguir_redirecciones(u)) if RE_AMAZON_CORTO.match(u) else None)
         if asin:
             return asin
     m = re.search(r"(?<![A-Z0-9])(B0[A-Z0-9]{8})(?![A-Z0-9])", texto.upper())
@@ -2559,7 +2598,8 @@ def atender_comandos(estado: dict) -> int:
         palabra = texto.split()[0].split("@")[0].lower() if texto.startswith("/") else ""
         if palabra not in ("/vigilar", "/dejar", "/lista", "/ayuda", "/start") and not (privado and RE_URL.search(texto)):
             continue
-        if str(chat.get("id")) != str(grupo):          # por privado: solo admins del grupo
+        cambia = palabra in ("/vigilar", "/dejar") or (privado and not palabra)
+        if str(chat.get("id")) != str(grupo) or cambia:  # por privado, o para cambiar la lista: solo admins
             okm, _, r = telegram_api("getChatMember", {"chat_id": grupo, "user_id": (msg.get("from") or {}).get("id")})
             if not okm or (r.get("result") or {}).get("status") not in ("creator", "administrator"):
                 continue
@@ -2613,8 +2653,10 @@ def responder_comando(estado: dict, palabra: str, texto: str) -> str:
     nombre = re.sub(r"\s+", " ", RE_URL.sub(" ", resto)).strip() or None
     if asin in quitados:
         quitados.remove(asin)
+    if len(productos_vigilados(estado)) >= 30:
+        return "Ya vigilo 30 productos, que es el máximo. Quita alguno con /dejar."
     if asin not in {p["asin"] for p in productos_vigilados(estado)}:
-        extra.append({"asin": asin, "nombre": nombre})
+        extra.append({"asin": asin, "nombre": (nombre or "")[:80] or None})
     return f"✅ Vigilo {e(nombre or asin)}. En unos minutos te mando su precio de ahora y te aviso si baja."
 
 
@@ -2696,9 +2738,25 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
     destacadas = {o["id"]: o for o in web.get("destacadas", [])}
 
     ofertas, fuentes, fallos, fallos_rss = descubrir(cfg)
-    if fuentes and fallos == fuentes:
+    if fuentes and fallos == fuentes and not diagnostico:
         log("No se ha podido leer ninguna fuente.")
+        # 7-dic: aunque Chollometro falle, se avisa si dura y se hace lo que no depende de él
+        salud["rondas_sin_listados"] = salud.get("rondas_sin_listados", 0) + 1
+        if salud["rondas_sin_listados"] >= 12 and ahora - salud.get("aviso_salud", 0) > 86400:
+            telegram("⚠️ <b>Radar de chollos</b>: llevo un rato sin poder leer ninguna página de Chollometro. "
+                     "Puede que estén bloqueando el acceso. Lanza el modo «diagnostico» en GitHub → Actions.")
+            salud["aviso_salud"] = ahora
+        for nombre_extra, tarea in (("Comandos", lambda: atender_comandos(estado)),
+                                    ("Vigilancia de precios", lambda: vigilar_precios(cfg, estado, en_silencio(cfg))),
+                                    ("Resumen semanal", lambda: resumen_semanal(cfg, estado, cats_por_id))):
+            try:
+                tarea()
+                guardar_json(RUTA_ESTADO, estado)
+            except Exception as ex:  # noqa: BLE001
+                log(f"{nombre_extra}: error {ex}")
+        guardar_json(RUTA_ESTADO, estado)
         return 2
+    salud["rondas_sin_listados"] = 0
 
     # 1) Clasificar lo nuevo y meterlo en seguimiento
     nuevas = 0
@@ -2836,6 +2894,7 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
     silencioso = en_silencio(cfg)
     enviados = 0
     ctx_ia: dict = {}           # presupuesto de la IA en esta ronda
+    por_comprobar: list = []    # (oferta, id del aviso): sus mensajes de comprobar van al final
     if primera:
         for s in listas:
             s["avisado"] = ahora
@@ -2909,14 +2968,17 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
                 apuntar_semana(estado, s)
                 guardar_json(RUTA_ESTADO, estado)   # si algo falla después, no se repite el aviso
                 if not sin_telegram:
-                    time.sleep(1)
-                    try:
-                        if enviar_comprobacion(s, cfg, cats_por_id, id_aviso, ctx_ia, estado):
-                            guardar_json(RUTA_ESTADO, estado)
-                    except Exception as ex:  # noqa: BLE001
-                        log(f"  No se pudo mandar el mensaje de comprobar ({type(ex).__name__})")
-                    time.sleep(3)  # Telegram limita los mensajes por minuto en grupos
+                    por_comprobar.append((s, id_aviso))
+                    time.sleep(2)  # Telegram limita los mensajes por minuto en grupos
         log(f"Avisos enviados: {enviados}")
+        # 7-dic: los mensajes de comprobar (con la IA) van después de TODOS los avisos de la ronda
+        for s, id_aviso in por_comprobar:
+            try:
+                if enviar_comprobacion(s, cfg, cats_por_id, id_aviso, ctx_ia, estado):
+                    guardar_json(RUTA_ESTADO, estado)
+            except Exception as ex:  # noqa: BLE001
+                log(f"  No se pudo mandar el mensaje de comprobar ({type(ex).__name__})")
+            time.sleep(3)
 
     # 5) Salud: avisar una vez al día si algo va mal de forma continuada
     if intentadas and leidas == 0:
@@ -2955,6 +3017,7 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
             tarea()
         except Exception as ex:  # noqa: BLE001
             log(f"{nombre_extra}: error {ex}")
+        guardar_json(RUTA_ESTADO, estado)   # 7-dic: si el job se corta después, no se repite lo mandado
 
     estado["ultima_ronda"] = ahora
     guardar_json(RUTA_ESTADO, estado)

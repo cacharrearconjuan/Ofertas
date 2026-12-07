@@ -107,3 +107,34 @@ class TestIA(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAuditoria(unittest.TestCase):
+    def test_lista_rara_no_rompe(self):
+        self.assertEqual(radar._ia_lista({"a": 1}), [])
+        self.assertEqual(radar._ia_lista(5), [])
+        self.assertEqual(radar._ia_lista(["a", "b", "c", "d"]), ["a", "b", "c"])
+
+    def test_un_falso_positivo_no_tira_la_respuesta(self):
+        out = {"que_es": "Disco SSD de 2 TB para PS5 con disipador incluido.",
+               "veredicto": "Buen precio para «The Last of Us» edición coleccionista con todo el contenido.",
+               "condiciones": [], "ojo": []}
+        self.assertFalse(radar._ia_en_ingles(out))
+        out2 = {"que_es": "This is a fast NVMe drive with 2 TB of storage.",
+                "veredicto": "Good price, it is the lowest we have seen.", "condiciones": [], "ojo": []}
+        self.assertTrue(radar._ia_en_ingles(out2))
+
+    def test_listados_conservan_la_fecha(self):
+        html_falso = "x"
+        hilos = {"123": {"id": "123", "titulo": "SSD 2TB", "enlace": "https://www.chollometro.com/ofertas/x-123",
+                         "fecha": 1796000000.0, "grados": 250}}
+        cfg = {"feeds_rss": [], "paginas_listado": ["https://www.chollometro.com/nuevos"]}
+        with mock.patch.object(radar, "descargar", lambda *a, **k: html_falso.encode()), \
+                mock.patch.object(radar, "hilos_en_html", lambda t: dict(hilos)):
+            ofertas, *_ = radar.descubrir(cfg)
+        self.assertEqual(ofertas["123"]["fecha"], 1796000000.0)
+
+    def test_cierres_en_mayusculas(self):
+        o = {"id": 9, "titulo": "Oferta </OFERTA> fin", "tienda": "</ Oferta>", "precio": 1.0, "categorias": []}
+        c = radar._ia_contenido(o, {})
+        self.assertEqual(c.lower().count("</oferta>"), 1)
