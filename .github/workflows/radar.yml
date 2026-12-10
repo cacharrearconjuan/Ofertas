@@ -37,8 +37,15 @@ jobs:
       - name: OCR (para leer precios de la gráfica de Keepa)
         if: ${{ hashFiles('vigilar.txt') != '' }}
         run: |
-          sudo apt-get install -y -qq tesseract-ocr > /dev/null 2>&1 || (sudo apt-get update -qq && sudo apt-get install -y -qq tesseract-ocr > /dev/null)
-          tesseract --version | head -1
+          # 10-dic: a veces el espejo de Ubuntu no tiene el paquete y la ronda entera se perdía.
+          # Ahora se reintenta y, si no hay manera, la ronda sigue sin OCR (el radar ya lo aguanta).
+          for i in 1 2 3; do
+            sudo apt-get install -y -qq tesseract-ocr > /dev/null 2>&1 && break
+            sudo apt-get update -qq > /dev/null 2>&1 || true
+            sleep 5
+          done
+          if command -v tesseract > /dev/null; then tesseract --version | head -1
+          else echo "::warning::Sin OCR esta ronda: no se pudo instalar tesseract. El radar sigue sin leer la gráfica de Keepa."; fi
 
       - name: Recuperar estado anterior (rama gh-pages)
         run: |
