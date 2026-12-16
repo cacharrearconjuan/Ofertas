@@ -84,7 +84,15 @@
     "_ayuda": "PrecioReal (el comparador de Chollometro): veredicto, chollos anteriores y precio en otras tiendas. Sin cuenta.",
     "activo": true,
     "imagen": true,
-    "otras_tiendas": true
+    "otras_tiendas": true,
+    "conector": {
+      "activo": true,
+      "url": "https://precioreal.com/mcp",
+      "timeout": 15,
+      "max_productos_ronda": 6,
+      "segundos_ronda": 45,
+      "_nota": "Conector para asistentes de PrecioReal (el de sus complementos de ChatGPT y Claude). Con cada chollo que llega al grupo, la IA del mensaje «Para comprobar» recibe el precio habitual de 90 días, el mínimo de 2 años y la tienda más barata de la misma variante nueva. Nunca se usan sus enlaces a tiendas (llevan su afiliación)."
+    }
   },
   "afiliados": {
     "_ayuda": "Etiqueta de Amazon Afiliados: el botón de Amazon lleva ?tag=. Vacío = sin afiliado.",

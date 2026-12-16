@@ -274,6 +274,32 @@ Debajo de cada aviso de Chollometro (o de HardZone y Ofertitas), el bot manda **
 
 **Para apagar el mensaje:** `config.json` → `comprobar` → `activo: false`. **Para apagar solo la IA:** `ia` → `activa: false`.
 
+### 📊 PrecioReal para la IA
+
+Antes de la revisión, el bot pregunta al **conector para asistentes de PrecioReal** (`https://precioreal.com/mcp`), el mismo que usan sus complementos de ChatGPT y Claude. Es de solo lectura y no pide cuenta. Pregunta siempre por **la misma variante** (capacidad, disipador, color si el título lo dice) y **producto nuevo**:
+
+1. **Por el enlace de la tienda** (en Amazon España, el enlace limpio por ASIN, sin tu etiqueta).
+2. **Por nombre**, si PrecioReal no reconoce el enlace. Solo se acepta si la marca y el modelo coinciden de verdad: un «990 PRO» no se compara con un «990 EVO», ni unos «AirPods Pro 3» con unos «AirPods 3». Con lotes, packs y combos («+») no se busca por nombre.
+
+Con lo que encuentra:
+
+- **📊 PrecioReal:** el precio habitual de los últimos 90 días (y cuánto más barato o más caro está este chollo) y el mínimo de 2 años con su fecha.
+- **⚠️ Más barato en…** u **✅ Ninguna otra tienda lo tiene más barato**, con el envío si se conoce.
+- **El botón «📊 Historial en PrecioReal»** con su ficha.
+- **La IA** recibe esos datos y los usa primero para su 💡 veredicto.
+
+Si se encontró por nombre (o el color no está claro), el mensaje dice con qué producto ha comparado, para que lo compruebes.
+
+**Lo que nunca hace:**
+- usar los enlaces de PrecioReal a las tiendas, porque llevan su afiliación (tus avisos siguen con tus enlaces);
+- guardar su código de comparación;
+- consultar reacondicionados o usados, porque su historial es de producto nuevo;
+- retrasar un aviso, porque va en el mensaje de comprobar, después de los avisos.
+
+**Límites:** 6 productos y 45 s por ronda. Si no responde, en esa ronda no se le vuelve a esperar y el mensaje sale igual, sin estos datos.
+
+Se ajusta en `config.json` → `precioreal` → `conector`: `activo: false` para apagarlo, `max_productos_ronda`, `segundos_ronda` y `timeout`. El modo **diagnostico** lo prueba con 4 chollos reales del listado (solo en el log).
+
 ## Sin avisos repetidos por culpa de Telegram
 
 - **Foto:** el bot descarga la foto del artículo y la sube él mismo. Antes le pasaba el enlace a Telegram, que tenía que descargarla de la web de la tienda; si esa web iba lenta, Telegram no contestaba a tiempo, el bot creía que había fallado y mandaba el aviso otra vez.
