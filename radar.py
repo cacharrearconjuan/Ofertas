@@ -3667,6 +3667,8 @@ def _primera_mirada(msg: dict, clave: str, reg: dict, cfg: dict, conf: dict, pub
     lectura = precio_ahora(reg["u"], cfg, {})
     reg["chk"] = int(ahora)
     como = _como_esta(reg, lectura, conf.get("tolerancia_pct", 2) / 100)
+    log(f"Publicaciones: «{reg['t'][:60]}» · la publicaste a {formatear_precio(reg['p'])} · {reg['u']} · "
+        f"ahora {lectura} → {como}")
     if como == "ok":
         reg["ok"] = True
     elif como in ("caro", "agotado"):
@@ -3725,6 +3727,7 @@ def recoger_publicacion(msg: dict, editado: bool, estado: dict, cfg: dict) -> bo
     if msg.get("forward_origin") or msg.get("forward_date"):            # 1. reenviada al grupo del bot
         reg, motivo = _registro_publicacion(msg)
         if not reg:
+            log(f"Publicaciones: reenviada, pero {motivo}")
             _contestar(msg, f"No puedo vigilar esta publicación: {motivo}.")
             return True
         clave = f"r{msg.get('message_id')}"
