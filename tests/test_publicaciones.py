@@ -130,6 +130,12 @@ class TestLeerPublicacion(unittest.TestCase):
         self.assertEqual(radar._enlaces_de(m), ["https://amzn.to/3abcd", "https://www.amazon.es/dp/B0X"])
         self.assertEqual([u for u in radar._enlaces_de(m2) if radar._es_tienda(u)], ["https://amzn.eu/d/xyz"])
         self.assertEqual(radar._titulo_publicacion(CAPTION), "Samsung 990 PRO 2TB NVMe M.2")
+        # caso real del 16-dic: reenvió un aviso del radar; el título es la segunda línea, no la cabecera
+        aviso = ("🟠 AMAZON  ·  🔥 306°\nAuriculares con Micrófono Hyperx Cloud Earbuds II\n"
+                 "💶 19,99 € 28,72 € (−30%)\n🟢 PrecioReal: buen precio")
+        self.assertEqual(radar._titulo_publicacion(aviso), "Auriculares con Micrófono Hyperx Cloud Earbuds II")
+        self.assertEqual(radar.precio_publicado({"text": aviso}), 19.99)
+        self.assertEqual(radar._titulo_de({"t": "🟠 AMAZON · 🔥 306°"}), "Tu publicación")    # ya guardados así
         self.assertTrue(radar._es_tienda("https://www.xbox.com/es-ES/games"))      # x.com no se cuela
         self.assertFalse(radar._es_tienda("https://t.me/CacharrearconJuan/1"))
 

@@ -3400,7 +3400,7 @@ def responder_comando(estado: dict, palabra: str, texto: str) -> str:
             partes.append("👀 <b>Vigilando</b>\n" + "\n".join(filas) + "\n\nPara quitar uno: /dejar número")
         if pubs:        # 16-dic: tus publicaciones a mano
             partes.append("🗑️ <b>Tus publicaciones</b> (te aviso si suben o se agotan)\n" + "\n".join(
-                f"• {e((x.get('t') or 'Publicación')[:60])} · {formatear_precio(x.get('p'))}" for x in pubs))
+                f"• {e(_titulo_de(x)[:60])} · {formatear_precio(x.get('p'))}" for x in pubs))
         return "\n\n".join(partes)
     partes = texto.split(None, 1)
     resto = (partes[1] if len(partes) > 1 else "") if texto.startswith("/") else texto
@@ -3528,12 +3528,24 @@ def precio_publicado(m: dict) -> float | None:
     return cand[0][2]
 
 
+# Líneas que no son el nombre del producto: la cabecera del radar («🟠 AMAZON · 🔥 306°»), precios y sus extras
+_RE_LINEA_NO_TITULO = re.compile(r"\d\s*°|€|^\W*(?:🧪|📊|🤖|📉|💶|🟢|🟡|🔴|🟰|✅|⚠️)")
+
+
 def _titulo_publicacion(texto: str) -> str:
-    for linea in (texto or "").splitlines():
-        lin = re.sub(r"\s+", " ", RE_URL.sub("", linea)).strip(" -–—·|:")
-        if len(re.sub(r"\W", "", lin)) >= 8:
+    lineas = [re.sub(r"\s+", " ", RE_URL.sub("", x)).strip(" -–—·|:") for x in (texto or "").splitlines()]
+    utiles = [x for x in lineas if len(re.sub(r"\W", "", x)) >= 8]
+    for lin in utiles:
+        if not _RE_LINEA_NO_TITULO.search(lin):
             return lin[:90]
+    if utiles:
+        return utiles[0][:90]
     return re.sub(r"\s+", " ", RE_URL.sub("", texto or "")).strip()[:90] or "Tu publicación"
+
+
+def _titulo_de(p: dict) -> str:
+    t = p.get("t") or ""
+    return "Tu publicación" if not t or _RE_LINEA_NO_TITULO.search(t) else t
 
 
 def _enlace_vigilable(u: str) -> str:
@@ -3633,7 +3645,7 @@ def leer_publicacion(grupo: str, n: int) -> tuple[dict | None, str]:
 
 def avisar_publicacion(conf: dict, p: dict, como: str, lectura: dict) -> bool:
     lineas = ["🗑️ <b>Bórrala: " + ("ya no está a ese precio" if como == "caro" else "ya no está disponible") + "</b>",
-              f"<b>{e(p.get('t') or 'Tu publicación')}</b>",
+              f"<b>{e(_titulo_de(p))}</b>",
               f"La publicaste a {formatear_precio(p['p'])} · "
               + (f"ahora {formatear_precio(lectura['precio'])}" if como == "caro" else "agotado")
               + f" ({e(lectura.get('fuente'))})"]
