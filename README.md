@@ -177,6 +177,9 @@ La parte de chollos anteriores y otras tiendas sale de la web de PrecioReal, que
 ## Tu enlace de Amazon Afiliados
 
 - El botón 🛒 Amazon de cada aviso va a `https://www.amazon.es/dp/ASIN?tag=cacharrear0b-21`. Ese `tag` es tu ID de afiliado: es lo mismo que lleva el enlace que te da Amazon, solo que sin los parámetros extra (`linkCode`, `linkId`, `ref`…).
+- **Desde el 16-dic-2026, en todos los enlaces a Amazon España**, no solo en las fichas de producto: también en los enlaces cortos (`amzn.to`, `amzn.eu`, `a.co`, que se abren para ver adónde llevan), en las páginas de ofertas o de búsqueda y en Amazon Luna. Si el enlace traía la etiqueta de otro (Chollometro, HardZone, Ofertitas…), se cambia por la tuya. Vale para los avisos, la web y el resumen semanal.
+- Amazon de otro país (`.de`, `.fr`, `.it`, `.com`…): el enlace va limpio, sin etiqueta, porque la tuya es de Amazon España.
+- Los botones 📈 Keepa y 📊 PrecioReal no son de Amazon: si alguien compra entrando por ellos, cuenta para esas webs, no para ti.
 - **Para ver en tus informes qué viene del radar:** en la Central de Afiliados, entra en **Gestionar ID de seguimiento** y crea uno nuevo (Amazon le añade `-21` al final). Luego cámbialo en `config.json` → `afiliados` → `amazon_tag`. Las ganancias van a la misma cuenta, pero en los informes puedes filtrar por ese ID.
 - Para comprobar un enlace, la Central de Afiliados tiene un **verificador de enlaces**.
 
@@ -248,12 +251,25 @@ Debajo de cada aviso de Chollometro (o de HardZone y Ofertitas), el bot manda **
   - 📝 qué es, con sus datos clave;
   - ✅ las condiciones para tener ese precio (cupón, Prime, recogida…);
   - ⚠️ las pegas (envío desde otro país, vendedor externo, reacondicionado, versión importada…);
-  - 💡 si el precio es bueno;
+  - 💡 si el precio es bueno (si va en el aviso, aquí no se repite);
   - 🤔 si el producto no parece de su categoría.
 
   La IA solo usa los datos de la oferta y la descripción de quien la subió, y puede equivocarse. Es para comprobar antes de compartir.
 
-**Al reenviar el aviso, este mensaje no va**, así que en tu grupo no aparece Chollometro. El aviso sale primero y nunca espera a la IA. Si la IA falla o tarda, el mensaje sale igual, sin la revisión.
+**Al reenviar el aviso, este mensaje no va**, así que en tu grupo no aparece Chollometro. Si la IA falla o tarda, todo sale igual, sin la revisión.
+
+**En el aviso que reenvías (desde el 16-dic-2026)** van también, porque interesan a tu canal:
+
+```
+📊 PrecioReal: habitual 16,12 € (este, 25 % menos) · mínimo 12,04 € el 16 dic 2026 🏆
+🤖💡 Iguala el mínimo de los últimos 20 meses y está un 25 % por debajo del habitual (16,12 €).
+```
+
+- El 📊 sale si PrecioReal encontró el producto **sin dudas**. Si lo encontró por nombre sin saber el color, o por una referencia que no sale en el título, las dos líneas se quedan en «Para comprobar», con su nota, para que lo mires antes.
+- El 🤖💡 es la frase de la IA sobre el precio (se le pide que hable solo del precio). No va si dice que no hay datos o si sale en inglés.
+- 🏆 si el precio iguala o bate el mínimo de PrecioReal.
+- Si con ellas el texto ya no cabe debajo de la foto (1024 caracteres), se quita primero el 💡 y luego el 📊: el aviso nunca se queda sin foto por esto.
+- Para eso, PrecioReal y la IA se preguntan **antes** de mandar el aviso. La IA tarda 1-2 s; si algún servicio se cuelga, se le esperan como mucho 30 s (`ia` → `espera_max_antes_del_aviso`).
 
 **IA que usa** (`config.json` → `ia`, la misma de radar-scene; actualizado el 7-dic-2026):
 
@@ -264,7 +280,7 @@ Debajo de cada aviso de Chollometro (o de HardZone y Ofertitas), el bot manda **
 **Siempre en castellano:** si una IA contesta en inglés, se descarta y se pide a la siguiente; las condiciones o avisos sueltos en inglés no se copian.
 
 **Límites:**
-- Como mucho 4 llamadas y 75 s por ronda.
+- Como mucho 4 llamadas y 95 s por ronda.
 - Tras 3 fallos seguidos descansa 30 minutos.
 - Si un servicio tarda, no conecta o rechaza la clave, en esa ronda no se le vuelve a esperar.
 
@@ -287,6 +303,7 @@ Con lo que encuentra:
 - **⚠️ Más barato en…** u **✅ Ninguna otra tienda lo tiene más barato**, con el envío si se conoce.
 - **El botón «📊 Historial en PrecioReal»** con su ficha.
 - **La IA** recibe esos datos y los usa primero para su 💡 veredicto.
+- El 📊 y el 💡 van en el aviso que reenvías si no hay dudas (ver arriba); lo demás, en «Para comprobar».
 
 Si se encontró por nombre (o el color no está claro), el mensaje dice con qué producto ha comparado, para que lo compruebes.
 
@@ -294,7 +311,7 @@ Si se encontró por nombre (o el color no está claro), el mensaje dice con qué
 - usar los enlaces de PrecioReal a las tiendas, porque llevan su afiliación (tus avisos siguen con tus enlaces);
 - guardar su código de comparación;
 - consultar reacondicionados o usados, porque su historial es de producto nuevo;
-- retrasar un aviso, porque va en el mensaje de comprobar, después de los avisos.
+- retrasar mucho un aviso: tarda 1-3 s y tiene su propio tope de tiempo por ronda.
 
 **Límites:** 6 productos y 45 s por ronda. Si no responde, en esa ronda no se le vuelve a esperar y el mensaje sale igual, sin estos datos.
 

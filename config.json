@@ -91,11 +91,11 @@
       "timeout": 15,
       "max_productos_ronda": 6,
       "segundos_ronda": 45,
-      "_nota": "Conector para asistentes de PrecioReal (el de sus complementos de ChatGPT y Claude). Con cada chollo que llega al grupo, la IA del mensaje «Para comprobar» recibe el precio habitual de 90 días, el mínimo de 2 años y la tienda más barata de la misma variante nueva. Nunca se usan sus enlaces a tiendas (llevan su afiliación)."
+      "_nota": "Conector para asistentes de PrecioReal (el de sus complementos de ChatGPT y Claude). Con cada chollo que llega al grupo da el precio habitual de 90 días, el mínimo de 2 años y la tienda más barata de la misma variante nueva. 16-dic: la línea 📊 y el 💡 de la IA van en el aviso que se reenvía (si PrecioReal lo encontró sin dudas); el resto, en «Para comprobar». Nunca se usan sus enlaces a tiendas (llevan su afiliación)."
     }
   },
   "afiliados": {
-    "_ayuda": "Etiqueta de Amazon Afiliados: el botón de Amazon lleva ?tag=. Vacío = sin afiliado.",
+    "_ayuda": "Etiqueta de Amazon Afiliados (Amazon España): va en todos los enlaces a Amazon de los avisos, también en los cortos (amzn.to) y en las páginas que no son de un producto; se quitan las etiquetas de otros. Vacío = sin afiliado.",
     "amazon_tag": "cacharrear0b-21"
   },
   "boton_fuente": false,
@@ -107,12 +107,13 @@
   "comprobar": {
     "activo": true,
     "silencioso": true,
-    "_nota": "Mensaje aparte debajo de cada aviso con el botón de Chollometro (o de la fuente) y la revisión con IA. Al reenviar el aviso, este no va."
+    "_nota": "Mensaje aparte debajo de cada aviso con el botón de Chollometro (o de la fuente), los datos de PrecioReal y la revisión con IA que no vayan ya en el aviso. Al reenviar el aviso, este no va."
   },
   "ia": {
     "activa": true,
     "max_llamadas_ronda": 4,
     "segundos_ronda": 95,
+    "espera_max_antes_del_aviso": 30,
     "_nota": "Primero FreeLLMAPI por la pasarela super-ia (secretos SUPER_IA_URL + SUPER_IA_KEY, los mismos que radar-scene); si falla, Groq (GROQ_API_KEY) y OpenRouter (OPENROUTER_API_KEY). Sin ninguno, el mensaje de comprobar sale sin IA.",
     "proveedores": [
       {
