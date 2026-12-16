@@ -317,6 +317,39 @@ Si se encontró por nombre (o el color no está claro), el mensaje dice con qué
 
 Se ajusta en `config.json` → `precioreal` → `conector`: `activo: false` para apagarlo, `max_productos_ronda`, `segundos_ronda` y `timeout`. El modo **diagnostico** lo prueba con 4 chollos reales del listado (solo en el log).
 
+## 🗑️ Tus publicaciones a mano: aviso para borrarlas
+
+Lo que publicas tú a mano en la comunidad (Cacharrear con Juan - Comunidad) también se puede vigilar: si el producto **sube de precio o se agota**, el bot te avisa en su grupo para que borres la publicación.
+
+```
+🗑️ Bórrala: ya no está a ese precio
+Samsung 990 PRO 2TB NVMe M.2
+La publicaste a 149,99 € · ahora 179,99 € (PrecioReal)
+[👉 Abrir la publicación]
+```
+
+**Cómo dársela** (en el grupo del bot):
+
+1. **Reenvíale la publicación.** Funciona siempre. Te contesta al momento con lo que ha entendido (producto y precio) y si sigue a ese precio. Cuando toque borrarla, te contesta a ese reenvío.
+2. **Pega su enlace** (`https://t.me/CacharrearconJuan/8478`). Solo si el bot está en la comunidad: la API de Telegram no deja a un bot leer un grupo en el que no está.
+3. **Solas:** si añades el bot **como administrador de la comunidad** (no hace falta darle ningún permiso), vigila todo lo que publiques con un enlace de tienda y un precio, y te manda un 👀 sin sonido con lo que ha entendido. Las que reenvías de los avisos del radar no cuentan (esas ya se marcan con ❌ cuando caducan).
+
+**Qué entiende de la publicación:** el primer enlace de tienda (también los escondidos tras una palabra, los botones y los cortos tipo `amzn.to`) y el precio del chollo: no el tachado, ni el de «antes», ni cupones, envíos o «ya estuvo a». Si hay «💶», manda ese; con «de 40 € a 25 €», el segundo.
+
+**De dónde saca el precio de ahora:** de PrecioReal (la oferta exacta de ese enlace, con su stock) y, en Amazon, si PrecioReal no la tiene, de la gráfica de Keepa.
+
+**Contra avisos falsos:**
+- Con PrecioReal basta una lectura; con Keepa (se lee de una imagen), hacen falta dos seguidas.
+- Solo avisa si esa fuente ya vio el precio que publicaste, o si la publicación tiene más de 12 horas (al principio la fuente puede ir con retraso).
+- Un 2 % de margen (`tolerancia_pct`).
+- Antes de avisar mira si la publicación sigue ahí: si ya la borraste, no dice nada.
+
+**Cada cuánto:** cada 30 minutos (`cada_min`), como mucho 5 por ronda, durante 7 días (`dias`). Avisa una vez y deja de vigilarla. `/lista` enseña las que vigila. Si no puede ver el precio en esa tienda (por ejemplo, enlaces de AliExpress), te lo dice y la deja.
+
+**Privacidad:** de la comunidad solo mira tus publicaciones (las de los administradores del grupo del bot); los mensajes de los demás ni se leen ni se guardan. En el estado (que es público) solo quedan el enlace de la tienda sin etiqueta, el precio, el título y el número de la publicación; nunca quién escribe.
+
+Se ajusta en `config.json` → `publicaciones` (`activo: false` para apagarlo).
+
 ## Sin avisos repetidos por culpa de Telegram
 
 - **Foto:** el bot descarga la foto del artículo y la sube él mismo. Antes le pasaba el enlace a Telegram, que tenía que descargarla de la web de la tienda; si esa web iba lenta, Telegram no contestaba a tiempo, el bot creía que había fallado y mandaba el aviso otra vez.

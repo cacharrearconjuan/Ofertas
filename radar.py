@@ -3298,7 +3298,9 @@ AYUDA_COMANDOS = ("🤖 <b>Comandos del radar</b>\n"
                   "/vigilar <i>enlace de Amazon</i> [nombre] → vigilo su precio y te aviso si baja\n"
                   "/lista → lo que estoy vigilando\n"
                   "/dejar <i>número o enlace</i> → dejo de vigilarlo\n"
-                  "Por privado también vale mandarme solo el enlace.")
+                  "Por privado también vale mandarme solo el enlace.\n\n"
+                  "🗑️ <b>Tus publicaciones a mano</b>: reenvíame aquí una publicación tuya (o pega su enlace) y, "
+                  "si sube de precio o se agota, te aviso para que la borres.")
 RE_URL = re.compile(r"https?://\S+")
 
 
@@ -3324,11 +3326,11 @@ def _asin_de_texto(texto: str) -> str | None:
     return m.group(1) if m else None
 
 
-def atender_comandos(estado: dict) -> int:
+def atender_comandos(estado: dict, cfg: dict | None = None) -> int:
     grupo = os.environ.get("TELEGRAM_CHAT_ID")
     if not os.environ.get("TELEGRAM_TOKEN") or not grupo:
         return 0
-    datos = {"timeout": 0, "allowed_updates": ["message"]}
+    datos = {"timeout": 0, "allowed_updates": ["message", "edited_message"]}
     if estado.get("tg_offset"):
         datos["offset"] = estado["tg_offset"] + 1
     ok, err, resp = telegram_api("getUpdates", datos)
@@ -3338,12 +3340,22 @@ def atender_comandos(estado: dict) -> int:
     atendidos = 0
     for upd in resp.get("result", []):
         estado["tg_offset"] = max(estado.get("tg_offset", 0), upd.get("update_id", 0))
-        msg = upd.get("message") or {}
+        editado = "message" not in upd
+        msg = upd.get("message") or upd.get("edited_message") or {}
+        try:            # 16-dic: tus publicaciones a mano (reenviadas, enlace pegado o en la comunidad)
+            if recoger_publicacion(msg, editado, estado, cfg or {}):
+                continue
+        except Exception as ex:  # noqa: BLE001
+            log(f"  Publicaciones: {type(ex).__name__}")
+        if editado:
+            continue
         texto = (msg.get("text") or "").strip()
         chat = msg.get("chat") or {}
         if not texto:
             continue
         privado = chat.get("type") == "private"
+        if not privado and str(chat.get("id")) != str(grupo):
+            continue                # 16-dic: comandos solo en el grupo del bot o por privado, nunca en otros grupos
         palabra = texto.split()[0].split("@")[0].lower() if texto.startswith("/") else ""
         if palabra not in ("/vigilar", "/dejar", "/lista", "/ayuda", "/start") and not (privado and RE_URL.search(texto)):
             continue
@@ -3373,14 +3385,21 @@ def responder_comando(estado: dict, palabra: str, texto: str) -> str:
     if palabra in ("/ayuda", "/start"):
         return AYUDA_COMANDOS
     if palabra == "/lista":
-        if not lista:
+        pubs = sorted((estado.get("publicaciones") or {}).values(), key=lambda x: x.get("ts", 0))
+        if not lista and not pubs:
             return "No estoy vigilando nada. Usa /vigilar con un enlace de Amazon."
-        filas = []
-        for i, p in enumerate(lista, 1):
-            d = precios.get(p["asin"], {})
-            ref = f" · {formatear_precio(d['referencia'])}" if d.get("referencia") else " · (aún sin precio)"
-            filas.append(f"{i}. {e(p.get('nombre') or d.get('nombre') or p['asin'])}{ref}")
-        return "👀 <b>Vigilando</b>\n" + "\n".join(filas) + "\n\nPara quitar uno: /dejar número"
+        partes = []
+        if lista:
+            filas = []
+            for i, p in enumerate(lista, 1):
+                d = precios.get(p["asin"], {})
+                ref = f" · {formatear_precio(d['referencia'])}" if d.get("referencia") else " · (aún sin precio)"
+                filas.append(f"{i}. {e(p.get('nombre') or d.get('nombre') or p['asin'])}{ref}")
+            partes.append("👀 <b>Vigilando</b>\n" + "\n".join(filas) + "\n\nPara quitar uno: /dejar número")
+        if pubs:        # 16-dic: tus publicaciones a mano
+            partes.append("🗑️ <b>Tus publicaciones</b> (te aviso si suben o se agotan)\n" + "\n".join(
+                f"• {e((x.get('t') or 'Publicación')[:60])} · {formatear_precio(x.get('p'))}" for x in pubs))
+        return "\n\n".join(partes)
     partes = texto.split(None, 1)
     resto = (partes[1] if len(partes) > 1 else "") if texto.startswith("/") else texto
     if palabra == "/dejar":
@@ -3408,6 +3427,382 @@ def responder_comando(estado: dict, palabra: str, texto: str) -> str:
     if asin not in {p["asin"] for p in productos_vigilados(estado)}:
         extra.append({"asin": asin, "nombre": (nombre or "")[:80] or None})
     return f"✅ Vigilo {e(nombre or asin)}. En unos minutos te mando su precio de ahora y te aviso si baja."
+
+
+# --------------------------------------------------------------------------
+# 16-dic: tus publicaciones a mano en la comunidad. Si el producto sube de precio o se agota, el bot te avisa
+# en su grupo para que la borres. Tres formas de dárselas:
+#   1. Reenviar la publicación al grupo del bot (funciona siempre).
+#   2. Pegar su enlace (t.me/<comunidad>/<número>) en el grupo del bot (si el bot está en la comunidad).
+#   3. Solas: con el bot de administrador en la comunidad, vigila lo que publicas con enlace de tienda y precio.
+# De la comunidad no se lee ni se guarda nada más: ni mensajes de otros ni quién escribe (el estado es público).
+# --------------------------------------------------------------------------
+_NO_ES_TIENDA = ("t.me", "telegram.org", "telegram.me", "youtube.com", "youtu.be", "twitch.tv", "chollometro.com",
+                 "precioreal.com", "keepa.com", "instagram.com", "tiktok.com", "twitter.com", "x.com", "github.com",
+                 "github.io", "whatsapp.com", "facebook.com", "discord.gg", "discord.com", "google.com",
+                 "wikipedia.org")
+_RE_PRECIO_PUB = re.compile(r"(?<![\d.,])(\d{1,3}(?:\.\d{3})+(?:,\d{1,2})?|\d+(?:[.,]\d{1,2})?)\s?(?:€|eur\b|euros\b)"
+                            r"|(?:€|eur\b)\s?(\d+(?:[.,]\d{1,2})?)(?!\d)", re.I)    # sin espacio de millares: «990 199€»
+_RE_NO_ES_EL_PRECIO_ANTES = re.compile(
+    r"(?<![a-z0-9])(antes|pvp|era|estuvo( a)?|habitual|minimo|maximo|mejor|cupon( de)?|codigo|descuento( de)?|"
+    r"ahorras?( de)?|ahorro( de)?|dto\.?|envio|gastos( de envio)?|reembolso|cashback|regalo( de)?|saldo( de)?)"
+    r"\W{0,3}$")
+_RE_NO_ES_EL_PRECIO_DESPUES = re.compile(r"^\W{0,3}(de |en )?(envio|gastos|descuento|dto|ahorro|cupon|reembolso|"
+                                         r"menos|regalo|saldo)")
+AUTORES_PUB: dict = {}       # quién escribe en el grupo del bot (solo en memoria, nunca al estado)
+
+
+def _entidades(m: dict) -> list[tuple]:
+    """(tipo, inicio, fin, url) con posiciones de Python: Telegram las da contando en UTF-16."""
+    texto = m.get("text") or m.get("caption") or ""
+    mapa = []
+    for i, c in enumerate(texto):
+        mapa.append(i)
+        if ord(c) > 0xFFFF:
+            mapa.append(i)
+    mapa.append(len(texto))
+    salida = []
+    for x in m.get("entities") or m.get("caption_entities") or []:
+        try:
+            a, b = int(x["offset"]), int(x["offset"]) + int(x["length"])
+            salida.append((x.get("type"), mapa[min(a, len(mapa) - 1)], mapa[min(b, len(mapa) - 1)], x.get("url")))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return salida
+
+
+def _enlaces_de(m: dict) -> list[str]:
+    """Enlaces del texto (también los escondidos tras una palabra) y de los botones, sin repetir."""
+    texto = m.get("text") or m.get("caption") or ""
+    urls = []
+    for tipo, a, b, url in _entidades(m):
+        if tipo == "text_link" and url:
+            urls.append(url)
+        elif tipo == "url":
+            urls.append(texto[a:b])
+    urls += RE_URL.findall(texto)
+    for fila in ((m.get("reply_markup") or {}).get("inline_keyboard") or []):
+        for bt in fila if isinstance(fila, list) else []:
+            if isinstance(bt, dict) and bt.get("url"):
+                urls.append(bt["url"])
+    salida = []
+    for u in urls:
+        u = u.strip().rstrip(").,;»\"'")
+        if not re.match(r"^https?://", u, re.I):
+            u = "https://" + u
+        if u not in salida:
+            salida.append(u)
+    return salida
+
+
+def _es_tienda(u: str) -> bool:
+    h = _host(u)
+    return "." in h and not any(h == d or h.endswith("." + d) for d in _NO_ES_TIENDA)
+
+
+def precio_publicado(m: dict) -> float | None:
+    """El precio del chollo en tu publicación: ni el tachado, ni el de antes, ni cupones, envíos o mínimos.
+    Si hay «💶», ese; con «de X € a Y €», Y; si no, el primero."""
+    texto = m.get("text") or m.get("caption") or ""
+    tachado = [(a, b) for tipo, a, b, _ in _entidades(m) if tipo == "strikethrough"]
+    cand = []
+    for x in _RE_PRECIO_PUB.finditer(texto):
+        a, b = x.span()
+        if any(ta <= a < tb for ta, tb in tachado) or (a and texto[a - 1] in "-−"):
+            continue
+        if _RE_NO_ES_EL_PRECIO_ANTES.search(normalizar(texto[max(0, a - 25):a]) + " ") or \
+                _RE_NO_ES_EL_PRECIO_DESPUES.search(normalizar(texto[b:b + 20])):
+            continue
+        v = a_numero(x.group(1) or x.group(2))
+        if v and v > 0:
+            cand.append((a, b, v, "💶" in texto[max(0, a - 4):a]))
+    if not cand:
+        return None
+    marcado = [v for _, _, v, m_ in cand if m_]
+    if marcado:
+        return marcado[0]
+    if len(cand) > 1 and re.fullmatch(r"\W*(a|por|ahora|→|->|➡️?|=>)\W*", normalizar(texto[cand[0][1]:cand[1][0]])):
+        return cand[1][2]                       # «de 40 € a 25 €»
+    return cand[0][2]
+
+
+def _titulo_publicacion(texto: str) -> str:
+    for linea in (texto or "").splitlines():
+        lin = re.sub(r"\s+", " ", RE_URL.sub("", linea)).strip(" -–—·|:")
+        if len(re.sub(r"\W", "", lin)) >= 8:
+            return lin[:90]
+    return re.sub(r"\s+", " ", RE_URL.sub("", texto or "")).strip()[:90] or "Tu publicación"
+
+
+def _enlace_vigilable(u: str) -> str:
+    """El enlace de la tienda, largo y sin etiquetas (se guarda en el estado, que es público)."""
+    if _RE_ACORTADOR_AMAZON.match(u):
+        u = _resolver_acortador(u) or u
+    asin = extraer_asin(u) if es_amazon_es(u) else None
+    if asin:
+        return f"https://www.amazon.es/dp/{asin}"
+    return _pr_enlace_tienda({"destino": u}) or u
+
+
+def _registro_publicacion(m: dict) -> tuple[dict | None, str]:
+    """Lo que se vigila de una publicación (enlace, precio, título, fecha), o por qué no se puede."""
+    texto = m.get("text") or m.get("caption") or ""
+    tiendas = [u for u in _enlaces_de(m) if _es_tienda(u)]
+    if not tiendas:
+        return None, "no veo ningún enlace de tienda"
+    precio = precio_publicado(m)
+    if precio is None:
+        return None, "no veo el precio"
+    fo = m.get("forward_origin") or {}
+    fecha = float(fo.get("date") or m.get("forward_date") or m.get("date") or time.time())
+    return {"u": _enlace_vigilable(tiendas[0]), "p": round(precio, 2), "t": _titulo_publicacion(texto),
+            "f": int(fecha), "ts": int(time.time()), "chk": 0}, ""
+
+
+def precio_ahora(u: str, cfg: dict, ctx: dict) -> dict | None:
+    """Precio de ahora en esa tienda: {"precio", "disponible", "fuente"}, o None si no se puede saber.
+    Primero PrecioReal (la oferta exacta de ese enlace, con su stock); en Amazon, si no, la gráfica de Keepa."""
+    asin = extraer_asin(u) if es_amazon_es(u) else None
+    cfg_pr = cfg.get("precioreal") or {}
+    conf = cfg_pr.get("conector") or {}
+    limpio = _pr_enlace_tienda({"destino": u, "asin": asin})
+    if limpio and cfg_pr.get("activo") is not False and conf.get("activo") is not False and not ctx.get("pr_caido"):
+        try:
+            sc = _pr_herramienta(conf, "check_offer_url", {"url": limpio})
+            if sc and not sc.get("_error"):
+                ids = (sc.get("checkedLink") or {}).get("offerIds") or []
+                prod = sc.get("product") if isinstance(sc.get("product"), dict) else {}
+                of = next((x for x in prod.get("offers") or [] if isinstance(x, dict) and x.get("id") in ids), None)
+                if of:
+                    precio = of["price"] if isinstance(of.get("price"), (int, float)) and of["price"] > 0 else None
+                    agotado = of.get("stock") in ("out_of_stock", "unavailable")
+                    if precio is not None or agotado:
+                        return {"precio": precio, "disponible": not agotado, "fuente": "PrecioReal"}
+        except _FalloPR as ex:
+            ctx["pr_caido"] = True
+            log(f"  Publicaciones: PrecioReal no responde ({ex})")
+    if asin:
+        r = precio_keepa_ocr(asin)
+        vals = [x for x in ((r or {}).get("amazon"), (r or {}).get("nuevo")) if x and x > 0]
+        if vals:
+            return {"precio": min(vals), "disponible": True, "fuente": "Keepa"}
+    return None
+
+
+def _como_esta(p: dict, lectura: dict | None, tol: float) -> str:
+    """'ok', 'caro', 'agotado' o '?' (no se sabe)."""
+    if not lectura:
+        return "?"
+    if lectura.get("disponible") is False:
+        return "agotado"
+    if lectura.get("precio") is None:
+        return "?"
+    return "caro" if lectura["precio"] > p["p"] * (1 + tol) + 0.05 else "ok"
+
+
+def _toca_avisar(p: dict, lectura: dict, ahora: float) -> bool:
+    """Contra avisos falsos: PrecioReal (la oferta exacta) basta una vez; la gráfica de Keepa, dos seguidas. Y
+    solo si esa fuente ya vio el precio publicado, o si la publicación tiene 12 h (para entonces ya lo ha visto)."""
+    segura = lectura.get("fuente") == "PrecioReal" or p.get("malas", 0) >= 2
+    asentada = p.get("ok") or ahora - p.get("f", ahora) >= 12 * 3600
+    return bool(segura and asentada)
+
+
+def leer_publicacion(grupo: str, n: int) -> tuple[dict | None, str]:
+    """Lee una publicación de la comunidad. La API de bots no deja leer un mensaje sin más: se reenvía en silencio
+    al grupo del bot y la copia se borra al momento. Solo funciona si el bot está en la comunidad."""
+    destino = os.environ.get("TELEGRAM_CHAT_ID")
+    if not destino or not grupo:
+        return None, "sin grupo"
+    ok, err, r = telegram_api("forwardMessage", {"chat_id": destino, "from_chat_id": "@" + str(grupo).lstrip("@"),
+                                                 "message_id": int(n), "disable_notification": True})
+    if not ok:
+        return None, err
+    m = r.get("result") or {}
+    if m.get("message_id"):
+        telegram_api("deleteMessage", {"chat_id": destino, "message_id": m["message_id"]})
+    return m, ""
+
+
+def avisar_publicacion(conf: dict, p: dict, como: str, lectura: dict) -> bool:
+    lineas = ["🗑️ <b>Bórrala: " + ("ya no está a ese precio" if como == "caro" else "ya no está disponible") + "</b>",
+              f"<b>{e(p.get('t') or 'Tu publicación')}</b>",
+              f"La publicaste a {formatear_precio(p['p'])} · "
+              + (f"ahora {formatear_precio(lectura['precio'])}" if como == "caro" else "agotado")
+              + f" ({e(lectura.get('fuente'))})"]
+    botones = [[{"text": "👉 Abrir la publicación", "url": f"https://t.me/{conf.get('grupo')}/{p['n']}"}]] \
+        if p.get("n") else None
+    return telegram("\n".join(lineas), botones=botones, responder_a=p.get("r"), tema=p.get("th"),
+                    sin_vista_previa=True)
+
+
+def _contestar(msg: dict, texto: str):
+    datos = {"chat_id": (msg.get("chat") or {}).get("id"), "text": texto, "parse_mode": "HTML",
+             "disable_notification": True, "link_preview_options": {"is_disabled": True},
+             "reply_parameters": {"message_id": msg.get("message_id"), "allow_sending_without_reply": True}}
+    if msg.get("message_thread_id") and msg.get("is_topic_message"):
+        datos["message_thread_id"] = msg["message_thread_id"]
+    telegram_api("sendMessage", datos)
+
+
+def _autores_pub() -> set:
+    """Tus cuentas: los administradores del grupo del bot que no son bots (solo en memoria)."""
+    if "ids" not in AUTORES_PUB:
+        ok, _, r = telegram_api("getChatAdministrators", {"chat_id": os.environ.get("TELEGRAM_CHAT_ID")})
+        AUTORES_PUB["ids"] = {(a.get("user") or {}).get("id") for a in (r.get("result") or [])
+                              if isinstance(a, dict) and not (a.get("user") or {}).get("is_bot")} if ok else set()
+    return AUTORES_PUB["ids"]
+
+
+def _primera_mirada(msg: dict, clave: str, reg: dict, cfg: dict, conf: dict, pubs: dict):
+    """La reenviaste o pegaste su enlace: se mira ya y se contesta."""
+    ahora = time.time()
+    lectura = precio_ahora(reg["u"], cfg, {})
+    reg["chk"] = int(ahora)
+    como = _como_esta(reg, lectura, conf.get("tolerancia_pct", 2) / 100)
+    if como == "ok":
+        reg["ok"] = True
+    elif como in ("caro", "agotado"):
+        reg["malas"] = 1
+        if _toca_avisar(reg, lectura, ahora) and avisar_publicacion(conf, reg, como, lectura):
+            pubs.pop(clave, None)
+            return
+    aviso = "Si sube o se agota, te aviso aquí para que la borres."
+    if como == "ok":
+        estado_txt = f"Sigue a {formatear_precio(lectura['precio'])} ({e(lectura['fuente'])}). {aviso}"
+    elif como in ("caro", "agotado"):
+        estado_txt = ((f"Ahora parece que está a {formatear_precio(lectura['precio'])}" if como == "caro"
+                       else "Ahora parece agotado") + f" ({e(lectura['fuente'])}). Lo vuelvo a mirar y, si se "
+                      "confirma, te aviso para que la borres.")
+    else:
+        estado_txt = f"Ahora mismo no puedo ver su precio en esa tienda; lo intento cada media hora. {aviso}"
+    _contestar(msg, f"👀 <b>La vigilo</b>: {e(reg['t'])} · {formatear_precio(reg['p'])}\n{estado_txt}")
+
+
+def recoger_publicacion(msg: dict, editado: bool, estado: dict, cfg: dict) -> bool:
+    """¿Es una publicación tuya para vigilar? True si ya está atendida (no hay que mirarla como comando)."""
+    conf = cfg.get("publicaciones") or {}
+    grupo = str(conf.get("grupo") or "").lstrip("@")
+    if conf.get("activo") is False or not grupo or not msg:
+        return False
+    chat = msg.get("chat") or {}
+    pubs = estado.setdefault("publicaciones", {})
+    if (chat.get("username") or "").lower() == grupo.lower():          # 3. en la comunidad
+        if (msg.get("from") or {}).get("id") not in _autores_pub() or msg.get("forward_origin") \
+                or msg.get("forward_date"):
+            return True                       # de otra persona (o reenviado): ni se mira ni se guarda
+        clave = f"c{msg.get('message_id')}"
+        if editado and clave not in pubs:
+            return True
+        reg, _ = _registro_publicacion(msg)
+        if not reg:
+            return True
+        reg["n"] = msg.get("message_id")
+        if editado:                           # cambiaste el precio o el enlace: se vigila lo nuevo
+            pubs[clave].update({k: reg[k] for k in ("u", "p", "t")})
+            pubs[clave].update({"ok": False, "malas": 0})
+            return True
+        pubs[clave] = reg
+        _recortar_pubs(pubs)
+        log(f"Publicaciones: nueva tuya en la comunidad ({reg['t'][:50]} · {formatear_precio(reg['p'])})")
+        if conf.get("confirmar", True):
+            telegram(f"👀 <b>Vigilo tu publicación</b>\n<b>{e(reg['t'])}</b> · {formatear_precio(reg['p'])}\n"
+                     "Si sube o se agota, te aviso aquí para que la borres.", silencioso=True,
+                     botones=[[{"text": "👉 Abrir la publicación", "url": f"https://t.me/{grupo}/{reg['n']}"}]],
+                     sin_vista_previa=True)
+        return True
+    if str(chat.get("id")) != str(os.environ.get("TELEGRAM_CHAT_ID")) or editado \
+            or (msg.get("from") or {}).get("is_bot"):
+        return False
+    hilo = msg.get("message_thread_id") if msg.get("is_topic_message") else None
+    if msg.get("forward_origin") or msg.get("forward_date"):            # 1. reenviada al grupo del bot
+        reg, motivo = _registro_publicacion(msg)
+        if not reg:
+            _contestar(msg, f"No puedo vigilar esta publicación: {motivo}.")
+            return True
+        clave = f"r{msg.get('message_id')}"
+        reg.update({"r": msg.get("message_id"), "th": hilo})
+        pubs[clave] = reg
+        _recortar_pubs(pubs)
+        _primera_mirada(msg, clave, reg, cfg, conf, pubs)
+        return True
+    texto = msg.get("text") or ""
+    m = re.search(rf"(?:https?://)?t\.me/{re.escape(grupo)}/(?:\d+/)?(\d+)", texto, re.I)
+    if m and (not texto.startswith("/") or texto.lower().startswith("/vigilar")):     # 2. enlace pegado
+        n = int(m.group(1))
+        post, err = leer_publicacion(grupo, n)
+        if not post:
+            _contestar(msg, "No puedo leer esa publicación: para eso tengo que estar en la comunidad como "
+                            "administrador. Mientras, reenvíamela aquí y la vigilo igual.")
+            return True
+        reg, motivo = _registro_publicacion(post)
+        if not reg:
+            _contestar(msg, f"No puedo vigilar esa publicación: {motivo}.")
+            return True
+        clave = f"c{n}"
+        reg.update({"n": n, "r": msg.get("message_id"), "th": hilo})
+        pubs[clave] = reg
+        _recortar_pubs(pubs)
+        _primera_mirada(msg, clave, reg, cfg, conf, pubs)
+        return True
+    return False
+
+
+def _recortar_pubs(pubs: dict, maximo: int = 60):
+    for clave in sorted(pubs, key=lambda k: pubs[k].get("ts", 0))[:max(0, len(pubs) - maximo)]:
+        pubs.pop(clave)
+
+
+def vigilar_publicaciones(cfg: dict, estado: dict) -> int:
+    """Cada cierto tiempo mira el precio de tus publicaciones vigiladas y avisa si toca borrarlas."""
+    conf = cfg.get("publicaciones") or {}
+    pubs = estado.get("publicaciones") or {}
+    if conf.get("activo") is False or not pubs or not os.environ.get("TELEGRAM_TOKEN"):
+        return 0
+    ahora = time.time()
+    tol = conf.get("tolerancia_pct", 2) / 100
+    ctx: dict = {}
+    revisadas = avisos = 0
+    for clave, p in sorted(list(pubs.items()), key=lambda kv: kv[1].get("chk", 0)):
+        if ahora - p.get("ts", ahora) > conf.get("dias", 7) * 86400:
+            pubs.pop(clave)                 # ya es vieja: se deja de vigilar
+            continue
+        if ahora - p.get("chk", 0) < conf.get("cada_min", 30) * 60 or revisadas >= conf.get("max_por_ronda", 5):
+            continue
+        revisadas += 1
+        p["chk"] = int(ahora)
+        lectura = precio_ahora(p["u"], cfg, ctx)
+        como = _como_esta(p, lectura, tol)
+        if como == "?":
+            p["dudas"] = p.get("dudas", 0) + 1
+            if p["dudas"] >= 6 and not p.get("leida"):
+                pubs.pop(clave)
+                log(f"  Publicaciones: no puedo ver el precio de «{p.get('t', '')[:40]}»; la dejo")
+                telegram(f"🤷 No puedo comprobar el precio de «{e(p.get('t') or 'tu publicación')}» en esa tienda: "
+                         "dejo de vigilarla.", silencioso=True, responder_a=p.get("r"), tema=p.get("th"),
+                         botones=[[{"text": "👉 Abrir la publicación",
+                                    "url": f"https://t.me/{conf.get('grupo')}/{p['n']}"}]] if p.get("n") else None,
+                         sin_vista_previa=True)
+            continue
+        p["leida"] = True
+        p["ahora"] = lectura.get("precio")
+        if como == "ok":
+            p.update({"ok": True, "malas": 0})
+            continue
+        p["malas"] = p.get("malas", 0) + 1
+        if not _toca_avisar(p, lectura, ahora):
+            continue
+        if p.get("n"):                      # ¿ya la borraste tú? Entonces no hace falta avisar
+            post, err = leer_publicacion(conf.get("grupo"), p["n"])
+            if post is None and "not found" in (err or "").lower():
+                pubs.pop(clave)
+                continue
+        if avisar_publicacion(conf, p, como, lectura):
+            pubs.pop(clave)
+            avisos += 1
+    if revisadas:
+        log(f"Publicaciones: {revisadas} revisadas, {avisos} para borrar, {len(pubs)} vigiladas")
+    return avisos
 
 
 # --------------------------------------------------------------------------
@@ -3664,6 +4059,13 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
             log("  " + (ia_texto(r, con_datos, cats_por_id).replace("\n", "\n  ") if r else "la IA no respondió"))
             log("  En el aviso que se reenvía irían:\n    "
                 + ("\n    ".join(linea for _, linea in lineas_para_el_aviso(con_datos)) or "(nada)"))
+        # 16-dic: el precio de ahora que usa la vigilancia de tus publicaciones (PrecioReal y, si no, Keepa)
+        log("\nPrecio de ahora (para tus publicaciones):")
+        for u in ("https://www.amazon.es/dp/B0F3P3X5P2", "https://www.amazon.es/dp/B0BHJJ9Y77"):
+            try:
+                log(f"  {u}: {precio_ahora(u, cfg, {})}")
+            except Exception as ex:  # noqa: BLE001
+                log(f"  {u}: {type(ex).__name__}")
         PR_MCP["depurar"] = False
         return 0
 
@@ -3815,8 +4217,9 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
                                            cats_por_id)),
         ("Keepa RSS", lambda: keepa_rss(cfg, estado, silencioso, destacadas, avisados, cats_por_id)),
         ("Agotadas", lambda: marcar_agotadas(estado, ofertas, cfg)),
-        ("Comandos", lambda: atender_comandos(estado)),
+        ("Comandos", lambda: atender_comandos(estado, cfg)),
         ("Vigilancia de precios", lambda: vigilar_precios(cfg, estado, silencioso)),
+        ("Publicaciones", lambda: vigilar_publicaciones(cfg, estado)),
         ("Resumen semanal", lambda: resumen_semanal(cfg, estado, cats_por_id)),
     )
     for nombre_extra, tarea in extras_ronda:
@@ -3914,43 +4317,8 @@ def revisar_palabras(cats_txt, globales, problemas):
     return 1 if problemas else 0
 
 
-def _sonda_publicacion():
-    """TEMPORAL (16-dic): ¿puede el bot leer una publicación de la comunidad? Solo log, sin ids."""
-    grupo, n = "@CacharrearconJuan", 8478
-    ok, err, r = telegram_api("getChat", {"chat_id": grupo})
-    c = (r or {}).get("result") or {}
-    log(f"getChat: ok={ok} {err[:120] if not ok else ''} tipo={c.get('type')} foro={c.get('is_forum')} "
-        f"titulo={c.get('title')} protegido={c.get('has_protected_content')}")
-    ok, err, me = telegram_api("getMe", {})
-    bot_id = ((me or {}).get("result") or {}).get("id")
-    ok, err, r = telegram_api("getChatMember", {"chat_id": grupo, "user_id": bot_id})
-    log(f"Bot en la comunidad: ok={ok} {err[:120] if not ok else ''} estado={((r or {}).get('result') or {}).get('status')}")
-    destino = os.environ["TELEGRAM_CHAT_ID"]
-    ok, err, r = telegram_api("forwardMessage", {"chat_id": destino, "from_chat_id": grupo, "message_id": n,
-                                                 "disable_notification": True})
-    if not ok:
-        log(f"forwardMessage: {err[:300]}")
-        return
-    m = r.get("result") or {}
-    if m.get("message_id"):
-        okb, errb, _ = telegram_api("deleteMessage", {"chat_id": destino, "message_id": m["message_id"]})
-        log(f"Copia borrada: {okb} {errb[:80]}")
-    texto = m.get("text") or m.get("caption") or ""
-    b = texto.encode("utf-16-le")
-    ents = [(x.get("type"), b[x["offset"] * 2:(x["offset"] + x["length"]) * 2].decode("utf-16-le", "ignore"),
-             x.get("url")) for x in (m.get("entities") or m.get("caption_entities") or [])]
-    fo = m.get("forward_origin") or {}
-    log(f"Reenviado: foto={'photo' in m} tema={m.get('is_topic_message')} origen={fo.get('type')} "
-        f"fecha_original={datetime.fromtimestamp(fo.get('date') or 0).isoformat()}")
-    log("TEXTO:\n" + texto)
-    log(f"ENTIDADES: {ents}")
-    log(f"BOTONES: {[x.get('url') for fila in ((m.get('reply_markup') or {}).get('inline_keyboard') or []) for x in fila]}")
-
-
 def explorar(cfg):
     """Oculto: manda solo el aviso de ejemplo (para revisar cómo se ve)."""
-    _sonda_publicacion()      # TEMPORAL 16-dic
-    return
     cats_txt, _, _ = leer_palabras()
     ejemplo_amazon(cfg, compilar_categorias(cats_txt) + [dict(CATEGORIA_JUEGOS_GRATIS)])
 

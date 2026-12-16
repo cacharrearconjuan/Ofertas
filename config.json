@@ -94,6 +94,16 @@
       "_nota": "Conector para asistentes de PrecioReal (el de sus complementos de ChatGPT y Claude). Con cada chollo que llega al grupo da el precio habitual de 90 días, el mínimo de 2 años y la tienda más barata de la misma variante nueva. 16-dic: la línea 📊 y el 💡 de la IA van en el aviso que se reenvía (si PrecioReal lo encontró sin dudas); el resto, en «Para comprobar». Nunca se usan sus enlaces a tiendas (llevan su afiliación)."
     }
   },
+  "publicaciones": {
+    "_ayuda": "Tus publicaciones a mano en la comunidad: si el producto sube de precio o se agota, el bot avisa en su grupo para que la borres. Dáselas reenviándolas al grupo del bot o pegando su enlace; con el bot de administrador en la comunidad, las vigila solas.",
+    "activo": true,
+    "grupo": "CacharrearconJuan",
+    "cada_min": 30,
+    "dias": 7,
+    "tolerancia_pct": 2,
+    "max_por_ronda": 5,
+    "confirmar": true
+  },
   "afiliados": {
     "_ayuda": "Etiqueta de Amazon Afiliados (Amazon España): va en todos los enlaces a Amazon de los avisos, también en los cortos (amzn.to) y en las páginas que no son de un producto; se quitan las etiquetas de otros. Vacío = sin afiliado.",
     "amazon_tag": "cacharrear0b-21"
