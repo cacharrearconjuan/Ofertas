@@ -3125,24 +3125,79 @@ def revisar_palabras(cats_txt, globales, problemas):
 
 
 def explorar(cfg):
-    """Oculto y temporal: mira el zip de PrecioReal para Claude. No manda nada."""
-    import io, zipfile
-    req = urllib.request.Request("https://precioreal.com/ia/precioreal-claude.zip", headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        datos = r.read()
-    log(f"DUMPQ zip: {len(datos)} bytes")
-    z = zipfile.ZipFile(io.BytesIO(datos))
-    for i in z.infolist():
-        log(f"DUMPQ fichero: {i.filename} ({i.file_size} bytes)")
-    for i in z.infolist():
-        if i.is_dir() or i.file_size > 60000:
-            continue
+    """Oculto y temporal: prueba el conector MCP de PrecioReal. No manda nada."""
+    url = "https://precioreal.com/mcp"
+    sesion = {}
+
+    def llamar(metodo, params=None, ident=1):
+        cuerpo = {"jsonrpc": "2.0", "method": metodo}
+        if ident is not None:
+            cuerpo["id"] = ident
+        if params is not None:
+            cuerpo["params"] = params
+        cab = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "User-Agent": UA}
+        if sesion.get("id"):
+            cab["Mcp-Session-Id"] = sesion["id"]
+        req = urllib.request.Request(url, data=json.dumps(cuerpo).encode(), headers=cab)
         try:
-            texto = z.read(i).decode("utf-8")
-        except UnicodeDecodeError:
-            continue
-        for n, linea in enumerate(texto.splitlines()):
-            log(f"DUMPQ {i.filename}:{n + 1}: {linea}")
+            with urllib.request.urlopen(req, timeout=40) as r:
+                if r.headers.get("Mcp-Session-Id"):
+                    sesion["id"] = r.headers["Mcp-Session-Id"]
+                t = r.read().decode("utf-8", "replace")
+                log(f"DUMPM {metodo}: HTTP {r.status} {r.headers.get('Content-Type')} sesión={'sí' if sesion.get('id') else 'no'}")
+        except urllib.error.HTTPError as ex:
+            log(f"DUMPM {metodo}: HTTP {ex.code}: {ex.read()[:500]!r}")
+            return None
+        if not t.strip():
+            return None
+        datos = [l[5:].strip() for l in t.splitlines() if l.startswith("data:")] or [t]
+        for d in datos:
+            try:
+                j = json.loads(d)
+                if "result" in j or "error" in j:
+                    return j
+            except ValueError:
+                pass
+        log(f"DUMPM {metodo}: sin JSON: {t[:400]!r}")
+        return None
+
+    def tapar(x):
+        return re.sub(r'("comparisonCode"\s*:\s*")[^"]+"', r'\1<oculto>"', x)
+
+    r = llamar("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                              "clientInfo": {"name": "radar-chollos", "version": "1"}})
+    log(f"DUMPM init: {tapar(json.dumps(r, ensure_ascii=False))[:800]}")
+    llamar("notifications/initialized", None, None)
+    r = llamar("tools/list", {}, 2) or {}
+    herramientas = (r.get("result") or {}).get("tools") or []
+    for h in herramientas:
+        log(f"DUMPM tool {h.get('name')}: {(h.get('description') or '')[:400]!r}")
+        log(f"DUMPM   esquema: {json.dumps(h.get('inputSchema'), ensure_ascii=False)[:700]}")
+        log(f"DUMPM   anotaciones: {json.dumps(h.get('annotations'), ensure_ascii=False)[:200]}")
+
+    def usar(nombre, args, ident):
+        t0 = time.time()
+        r = llamar("tools/call", {"name": nombre, "arguments": args}, ident) or {}
+        res = r.get("result") or r.get("error") or {}
+        texto = json.dumps(res.get("structuredContent") or res, ensure_ascii=False)
+        log(f"DUMPM {nombre}({json.dumps(args, ensure_ascii=False)}) en {time.time() - t0:.1f} s: {len(texto)} car.")
+        for i in range(0, min(len(texto), 6000), 900):
+            log(f"DUMPM   {tapar(texto[i:i + 900])}")
+        return res.get("structuredContent") or {}
+
+    nombres = {h.get("name") for h in herramientas}
+    if "search_products" in nombres:
+        props = next(h for h in herramientas if h["name"] == "search_products").get("inputSchema", {}).get("properties", {})
+        clave = next((k for k in ("query", "q", "search", "text", "terms") if k in props), next(iter(props), "query"))
+        enc = usar("search_products", {clave: "Samsung 990 PRO 2TB"}, 3)
+        lista = next((v for v in enc.values() if isinstance(v, list)), []) if isinstance(enc, dict) else []
+        slug = next((x.get("slug") for x in lista if isinstance(x, dict) and x.get("slug")), None)
+        if slug and "get_product_offers" in nombres:
+            usar("get_product_offers", {"slug": slug}, 4)
+    if "check_offer_url" in nombres:
+        props = next(h for h in herramientas if h["name"] == "check_offer_url").get("inputSchema", {}).get("properties", {})
+        clave = next((k for k in ("url", "link", "offerUrl") if k in props), next(iter(props), "url"))
+        usar("check_offer_url", {clave: "https://www.pccomponentes.com/samsung-990-pro-ssd-2tb-pcie-40-nvme-m2"}, 5)
 
 
 def main() -> int:
