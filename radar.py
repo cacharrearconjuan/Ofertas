@@ -874,9 +874,12 @@ RE_PR_LOTE = re.compile(r"(?<![a-z])(pack|lote|kit)( de)? ?\d|(?<![a-z0-9])\d ?x
                         r"(?<![a-z0-9])[2-9] unidades|\s\+\s")
 _PR_GENERICAS = set("""auriculares auricular inalambricos inalambrico bluetooth gaming con sin de para y el la los las
 del ssd disco duro interno externo portatil nvme m2 pcie tarjeta memoria raton teclado monitor mando consola
-pulgadas color edicion version nuevo nueva negro negra blanco blanca azul gris plata rojo verde rosa black white
-blue silver gray grey""".split())
-_PR_MODIFICADORES = {"pro", "max", "ultra", "plus", "mini", "lite", "slim", "evo", "fe", "air"}
+pulgadas color edicion version nuevo nueva negro negra blanco blanca azul gris plata rojo verde rosa""".split())
+# (los colores en inglés NO son genéricos: «WD Blue», «WD Red», «WD_BLACK» son modelos distintos)
+_PR_MODIFICADORES = {"pro", "max", "ultra", "plus", "mini", "lite", "slim", "evo", "fe", "air", "digital"}
+_PR_ALIAS_MARCA = {"microsoft": {"xbox", "surface"}, "sony": {"playstation", "ps5", "ps4", "dualsense", "dualshock"},
+                   "western digital": {"wd", "wd_black"}, "apple": {"iphone", "ipad", "airpods", "macbook", "imac"},
+                   "samsung": {"galaxy"}, "hewlett packard": {"hp"}, "google": {"pixel"}}
 _PR_COLORES = {"negro": "negro", "negra": "negro", "black": "negro", "blanco": "blanco", "blanca": "blanco",
                "white": "blanco", "azul": "azul", "blue": "azul", "gris": "gris", "grey": "gris", "gray": "gris",
                "plata": "plata", "silver": "plata", "rojo": "rojo", "roja": "rojo", "red": "rojo", "verde": "verde",
@@ -986,8 +989,9 @@ def _pr_mismo_modelo(titulo: str, nombre: str, marca: str | None) -> bool:
     tt = set(_pr_tokens(titulo))
     compacto = "".join(_pr_tokens(titulo))
     marca_t = _pr_tokens(marca)
-    if marca_t and "".join(marca_t) not in compacto and not (len(marca_t) > 1 and "".join(w[0] for w in marca_t) in tt):
-        return False                       # «WD» vale por «Western Digital»
+    if marca_t and "".join(marca_t) not in compacto and not (len(marca_t) > 1 and "".join(w[0] for w in marca_t) in tt) \
+            and not tt & _PR_ALIAS_MARCA.get(" ".join(marca_t), set()):
+        return False                       # «WD» vale por «Western Digital»; «Xbox», por «Microsoft»
     nombre_t = [w for w in _pr_tokens(nombre) if w not in marca_t] or _pr_tokens(nombre)
     clave = [w for w in nombre_t if w not in _PR_GENERICAS]
     if not clave:
@@ -997,7 +1001,42 @@ def _pr_mismo_modelo(titulo: str, nombre: str, marca: str | None) -> bool:
                 or (len(w) >= 2 and w + "".join(nombre_t[nombre_t.index(w) + 1:nombre_t.index(w) + 2]) in compacto):
             continue
         return False
-    return not any(m in tt and m not in nombre_t for m in _PR_MODIFICADORES)
+    if any(m in tt - set(marca_t) and m not in nombre_t for m in _PR_MODIFICADORES):
+        return False                     # (la marca no cuenta: «Western Digital» no es la edición «Digital»)
+    return _pr_generacion_cuadra(_pr_tokens(titulo), nombre_t)
+
+
+def _pr_generacion_cuadra(titulo_t: list, nombre_t: list) -> bool:
+    """«AirPods Pro 3» no es «AirPods Pro 2», ni «iPhone 16» es «iPhone 15»: el número que va justo detrás de
+    una palabra del modelo tiene que ser el mismo en el título y en el producto (si alguno lo lleva)."""
+    def siguientes(tokens):
+        return {a: b for a, b in zip(tokens, tokens[1:]) if a.isalpha()}    # «Pro 3», no «G9 49» (pulgadas)
+    sig_t, sig_n = siguientes(titulo_t), siguientes(nombre_t)
+    for palabra, num in sig_t.items():
+        if num.isdigit() and len(num) <= 2 and palabra in sig_n or (num.isdigit() and len(num) <= 2 and palabra in nombre_t):
+            otro = sig_n.get(palabra)
+            if otro != num:
+                return False
+    for palabra, num in sig_n.items():
+        if num.isdigit() and len(num) <= 2 and palabra in titulo_t and sig_t.get(palabra) != num:
+            return False
+    return True
+
+
+def _pr_atributos(v: dict) -> dict | None:
+    """Atributos de una variante. Algunas fichas los traen vacíos y solo dicen el nombre («Negro», «2 TB»):
+    entonces se deducen del nombre. «Configuración sin especificar» no sirve para comparar (None)."""
+    attrs = v.get("attributes") if isinstance(v.get("attributes"), dict) else {}
+    if attrs:
+        return attrs
+    nombre = normalizar(str(v.get("name") or ""))
+    if not nombre or nombre.startswith("configuracion sin especificar"):
+        return None
+    if any(w in _PR_COLORES for w in _pr_tokens(nombre)):
+        return {"color": v["name"]}
+    if _pr_capacidades(nombre):
+        return {"storage": v["name"]}
+    return {"nombre": v["name"]}
 
 
 def _pr_variante_ok(variante: dict, titulo: str) -> bool:
@@ -1005,7 +1044,7 @@ def _pr_variante_ok(variante: dict, titulo: str) -> bool:
     caps_t = _pr_capacidades(titulo)
     tt = set(_pr_tokens(titulo))
     colores_t = {_PR_COLORES[w] for w in tt if w in _PR_COLORES}
-    for k, v in (variante.get("attributes") or {}).items():
+    for k, v in (_pr_atributos(variante) or {}).items():
         k_n, v_n = normalizar(str(k)), normalizar(str(v))
         if any(c in k_n for c in _PR_CLAVES_CAPACIDAD):
             caps_v = _pr_capacidades(v_n)
@@ -1019,6 +1058,9 @@ def _pr_variante_ok(variante: dict, titulo: str) -> bool:
             colores_v = {_PR_COLORES[w] for w in _pr_tokens(v_n) if w in _PR_COLORES}
             if colores_t and colores_v and not colores_v & colores_t:
                 return False
+        elif k_n == "nombre":            # variante que solo tiene nombre: todo su nombre tiene que estar en el título
+            if not set(_pr_tokens(v_n)) <= tt:
+                return False
     return True
 
 
@@ -1026,16 +1068,16 @@ def _pr_elegir_variante(prod: dict, titulo: str, preferida: str | None) -> tuple
     """(variante, dudosa). Sin variantes con atributos, vale el producto entero ({"id": None}). Si quedan
     varias que solo se diferencian en el color (y el título no lo dice), se usa la que propone PrecioReal o la
     primera, marcada como dudosa. Si siguen siendo distintas (capacidad...), no se adivina."""
-    variantes = [v for v in prod.get("variants") or [] if isinstance(v, dict) and v.get("id") and v.get("attributes")]
+    variantes = [v for v in prod.get("variants") or [] if isinstance(v, dict) and v.get("id") and _pr_atributos(v)]
     if not variantes:
         return {"id": None, "name": ""}, False
     buenas = [v for v in variantes if _pr_variante_ok(v, titulo)]
     # «2 TB» y «2 TB · Con disipador» cuadran las dos: vale la más concreta
-    attrs = [{(str(k), str(x)) for k, x in (v.get("attributes") or {}).items()} for v in buenas]
+    attrs = [{(str(k), str(x)) for k, x in (_pr_atributos(v) or {}).items()} for v in buenas]
     buenas = [v for v, a in zip(buenas, attrs) if not any(a < b for b in attrs)]
 
     def sin_color(v):
-        return json.dumps({k: x for k, x in (v.get("attributes") or {}).items() if "colo" not in normalizar(k)},
+        return json.dumps({k: x for k, x in (_pr_atributos(v) or {}).items() if "colo" not in normalizar(k)},
                           sort_keys=True, default=str)
     pref = next((v for v in buenas if v["id"] == preferida), None) if preferida else None
     if pref:     # la que propone PrecioReal para esa búsqueda, si cuadra con el título
@@ -1092,12 +1134,12 @@ def _pr_consultas(titulo: str) -> list[str]:
         if w not in contenido:
             contenido.append(w)
     consultas = []
-    for c in (" ".join(contenido[:4] + capacidad[:1]), " ".join(contenido[:3]),
+    for c in (" ".join(contenido[:3] + capacidad[:1]), " ".join(contenido[:4] + capacidad[:1]), " ".join(contenido[:3]),
               " ".join(contenido[:1] + [w for w in contenido[1:6] if re.search(r"\d", w) and re.search(r"[a-z]", w)])):
         c = c.strip()[:150]
         if len(c.split()) >= 2 and c not in consultas:
             consultas.append(c)
-    return consultas
+    return consultas[:3]
 
 
 def _pr_enlace_tienda(o: dict) -> str | None:

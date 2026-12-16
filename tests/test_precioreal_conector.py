@@ -181,6 +181,39 @@ class TestConectorPrecioReal(unittest.TestCase):
         self.assertTrue(radar._pr_mismo_modelo("WD_BLACK SN850X 2TB", "WD Black SN850X", "Western Digital"))
         self.assertFalse(radar._pr_mismo_modelo("WD_BLACK SN850 2TB", "WD Black SN850X", "Western Digital"))
 
+    def test_mismo_modelo_casos_reales(self):
+        casos = [("Apple AirPods Pro 3 con estuche de carga USB-C", "Apple AirPods Pro 3", "Apple", True),
+                 ("Apple AirPods Pro 3, 2 años de garantía", "Apple AirPods Pro 2", "Apple", False),
+                 ("Apple AirPods Pro 3", "Apple AirPods Pro", "Apple", False),
+                 ("iPhone 16 Pro 256GB", "Apple iPhone 15 Pro", "Apple", False),
+                 ('Samsung Odyssey OLED G9 49" 240Hz', "Samsung Odyssey OLED G9", "Samsung", True),
+                 ("PlayStation 5 Slim Digital", "PlayStation 5 Slim", "Sony", False),
+                 ("Sony PlayStation 5 Slim Edición Digital", "PlayStation 5 Slim Edición Digital", "Sony", True),
+                 ("Xbox Series X 1TB", "Xbox Series X", "Microsoft", True),
+                 ("Microsoft Xbox Series X 1TB", "Xbox Series S", "Microsoft", False),
+                 ("Western Digital WD Red Plus 4TB", "WD Red Plus", "Western Digital", True),
+                 ("Disco duro externo 5 TB - Western Digital WD Easystore", "Western Digital WD Blue", "Western Digital", False),
+                 ("WD Red Plus 4TB NAS", "WD Red Plus 8TB SATA III", "Western Digital", False),
+                 ("Samsung Galaxy S24 Ultra 256GB", "Samsung Galaxy S24", "Samsung", False)]
+        for titulo, nombre, marca, esperado in casos:
+            self.assertEqual(radar._pr_mismo_modelo(titulo, nombre, marca), esperado, f"{titulo} / {nombre}")
+
+    def test_colores_solo_en_el_nombre(self):
+        prod = {"variants": [{"id": "x", "name": "Configuración sin especificar", "attributes": {}},
+                             {"id": "n", "name": "Negro", "attributes": {}}, {"id": "a", "name": "Azul", "attributes": {}},
+                             {"id": "b", "name": "Blanco", "attributes": {}}]}
+        self.assertEqual(radar._pr_elegir_variante(prod, "Sony WH-CH720N Negro", None), (prod["variants"][1], False))
+        v, dudosa = radar._pr_elegir_variante(prod, "Sony WH-CH720N", None)
+        self.assertTrue(dudosa)
+
+    def test_consultas_cortas(self):
+        self.assertEqual(radar._pr_consultas("Samsung 990 PRO SSD 2TB NVMe M.2 PCIe 4.0")[0], "samsung 990 pro 2tb")
+        self.assertEqual(radar._pr_consultas('WD Red Plus 4TB NAS Disco Duro Interno 3,5" – 5400 RPM')[0], "wd red plus 4tb")
+        self.assertEqual(radar._pr_consultas("Sony WH‑CH720N Negro, auriculares inalámbricos por 59€"), ["sony wh-ch720n"])
+        self.assertIn("apple airpods pro 3", radar._pr_consultas("Apple AirPods Pro 3 con estuche de carga USB-C"))
+        self.assertEqual(radar._pr_consultas("WD_BLACK SN850X 2TB con disipador para PS5")[0], "wd_black sn850x 2tb")
+        self.assertEqual(radar._pr_consultas("Chollazo! Kingston NV3 2TB por solo 99,95 € en Amazon")[0], "kingston nv3 2tb")
+
     def test_variante_con_disipador(self):
         f = Falso({"check_offer_url": NO_LO_CONOCE, "search_products": BUSQUEDA_990,
                    "get_product_offers": lambda a: ficha_990(a["variantId"])})
