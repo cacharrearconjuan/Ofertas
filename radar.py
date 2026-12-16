@@ -3463,6 +3463,14 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
             log(f"  · {o.get('titulo', '')[:70]} · {formatear_precio(o.get('precio'))} · {o.get('tienda')}")
             d = precioreal_conector(o, cfg, {})
             log("    " + (" | ".join(precioreal_conector_lineas(o)) if d else "sin datos del conector"))
+        # ¿La IA usa esos datos? Una revisión con el primero que los tenga (solo al log)
+        con_datos = next((o for o in prueba if o.get("pr_conector")), None)
+        if con_datos and ia_proveedores(cfg):
+            con_datos["categorias"] = clasificar(dict(con_datos), cats, cfg, excluir_global) or ["ssd_m_2_y_discos"]
+            r = ia_revisar(con_datos, cfg, cats_por_id, {}, {})
+            log(f"\nRevisión con IA de «{con_datos.get('titulo', '')[:50]}» con los datos de PrecioReal:")
+            log("  " + (ia_texto(r, con_datos, cats_por_id).replace("\n", "\n  ") if r else "la IA no respondió"))
+        PR_MCP["depurar"] = False
         return 0
 
     # 3b) Otras fuentes (sin grados: criterio de descuento mínimo)
