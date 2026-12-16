@@ -2353,7 +2353,8 @@ IA_SISTEMA = (
     '"veredicto": UNA frase (máx. 150 caracteres): si el precio es bueno y por qué, apoyándote en los datos de '
     "precio (Keepa, PrecioReal, precio en otras tiendas, precio anterior, €/TB). Si vienen datos del comparador "
     "PrecioReal (precio habitual de 90 días, mínimo de 2 años, tienda más barata), úsalos primero: di cuánto "
-    "queda por debajo o por encima del habitual, si iguala o bate el mínimo y si otra tienda lo tiene más barato. "
+    "queda por debajo o por encima del habitual y si iguala o bate el mínimo; nombra otra tienda SOLO si lo tiene "
+    "más barato. "
     "Si el comparador dice que se encontró buscando por nombre y no parece el mismo producto, no lo uses. "
     "Si no hay datos para saberlo, dilo. Esta frase se publica también en el aviso para otras personas: habla "
     "SOLO del precio, sin opinar de la categoría ni de qué tipo de producto es (eso va en «encaja»).\n"
