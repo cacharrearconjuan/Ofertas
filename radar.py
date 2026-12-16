@@ -1236,6 +1236,8 @@ def precioreal_conector(o: dict, cfg: dict, ctx: dict) -> dict | None:
     conf = (cfg.get("precioreal") or {}).get("conector") or {}
     if conf.get("activo") is False or (cfg.get("precioreal") or {}).get("activo") is False:
         return None
+    if o.get("pr_conector"):
+        return o["pr_conector"]         # ya se consultó
     titulo, precio = o.get("titulo") or "", o.get("precio")
     if not titulo or not isinstance(precio, (int, float)) or precio <= 0 or "juegos_gratis" in (o.get("categorias") or []):
         return None
@@ -3648,16 +3650,21 @@ def ejemplo_amazon(cfg, cats):
         log("Ahora mismo no hay ofertas de Amazon en portada para el ejemplo.")
         return
     s = None
-    for o in amazon[:8]:            # mejor uno que tenga veredicto de PrecioReal, para verlo todo
+    ctx_pr: dict = {}
+    for o in amazon[:8]:            # mejor uno que PrecioReal conozca (veredicto y conector), para verlo todo
         o = dict(o)
         repasar_pagina(o)
-        if s is None or (o.get("precioreal") and not s.get("precioreal")):
-            s = o
-        if s.get("precioreal"):
+        completar_destino(o)
+        enriquecer_amazon(o, cfg)
+        precioreal_conector(o, cfg, ctx_pr)
+        nota = (2 if o.get("pr_conector") else 0) + (1 if o.get("precioreal") else 0)
+        if s is None or nota > s["_nota"]:
+            s = dict(o, _nota=nota)
+        if nota == 3:
             break
+    s.pop("_nota", None)
+    log(f"Ejemplo: {s.get('titulo', '')[:80]}")
     s["categorias"] = clasificar(s, cats, cfg, None)
-    completar_destino(s)
-    enriquecer_amazon(s, cfg)
     enriquecer_precioreal(s, cfg)
     fotos = fotos_para(s, cfg)
     cats_por_id = {c["id"]: c for c in cats}
