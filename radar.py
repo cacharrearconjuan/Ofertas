@@ -3125,9 +3125,24 @@ def revisar_palabras(cats_txt, globales, problemas):
 
 
 def explorar(cfg):
-    """Oculto: manda solo el aviso de ejemplo (para revisar cómo se ve)."""
-    cats_txt, _, _ = leer_palabras()
-    ejemplo_amazon(cfg, compilar_categorias(cats_txt) + [dict(CATEGORIA_JUEGOS_GRATIS)])
+    """Oculto y temporal: mira el zip de PrecioReal para Claude. No manda nada."""
+    import io, zipfile
+    req = urllib.request.Request("https://precioreal.com/ia/precioreal-claude.zip", headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        datos = r.read()
+    log(f"DUMPQ zip: {len(datos)} bytes")
+    z = zipfile.ZipFile(io.BytesIO(datos))
+    for i in z.infolist():
+        log(f"DUMPQ fichero: {i.filename} ({i.file_size} bytes)")
+    for i in z.infolist():
+        if i.is_dir() or i.file_size > 60000:
+            continue
+        try:
+            texto = z.read(i).decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        for n, linea in enumerate(texto.splitlines()):
+            log(f"DUMPQ {i.filename}:{n + 1}: {linea}")
 
 
 def main() -> int:
