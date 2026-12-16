@@ -3914,8 +3914,43 @@ def revisar_palabras(cats_txt, globales, problemas):
     return 1 if problemas else 0
 
 
+def _sonda_publicacion():
+    """TEMPORAL (16-dic): ¿puede el bot leer una publicación de la comunidad? Solo log, sin ids."""
+    grupo, n = "@CacharrearconJuan", 8478
+    ok, err, r = telegram_api("getChat", {"chat_id": grupo})
+    c = (r or {}).get("result") or {}
+    log(f"getChat: ok={ok} {err[:120] if not ok else ''} tipo={c.get('type')} foro={c.get('is_forum')} "
+        f"titulo={c.get('title')} protegido={c.get('has_protected_content')}")
+    ok, err, me = telegram_api("getMe", {})
+    bot_id = ((me or {}).get("result") or {}).get("id")
+    ok, err, r = telegram_api("getChatMember", {"chat_id": grupo, "user_id": bot_id})
+    log(f"Bot en la comunidad: ok={ok} {err[:120] if not ok else ''} estado={((r or {}).get('result') or {}).get('status')}")
+    destino = os.environ["TELEGRAM_CHAT_ID"]
+    ok, err, r = telegram_api("forwardMessage", {"chat_id": destino, "from_chat_id": grupo, "message_id": n,
+                                                 "disable_notification": True})
+    if not ok:
+        log(f"forwardMessage: {err[:300]}")
+        return
+    m = r.get("result") or {}
+    if m.get("message_id"):
+        okb, errb, _ = telegram_api("deleteMessage", {"chat_id": destino, "message_id": m["message_id"]})
+        log(f"Copia borrada: {okb} {errb[:80]}")
+    texto = m.get("text") or m.get("caption") or ""
+    b = texto.encode("utf-16-le")
+    ents = [(x.get("type"), b[x["offset"] * 2:(x["offset"] + x["length"]) * 2].decode("utf-16-le", "ignore"),
+             x.get("url")) for x in (m.get("entities") or m.get("caption_entities") or [])]
+    fo = m.get("forward_origin") or {}
+    log(f"Reenviado: foto={'photo' in m} tema={m.get('is_topic_message')} origen={fo.get('type')} "
+        f"fecha_original={datetime.fromtimestamp(fo.get('date') or 0).isoformat()}")
+    log("TEXTO:\n" + texto)
+    log(f"ENTIDADES: {ents}")
+    log(f"BOTONES: {[x.get('url') for fila in ((m.get('reply_markup') or {}).get('inline_keyboard') or []) for x in fila]}")
+
+
 def explorar(cfg):
     """Oculto: manda solo el aviso de ejemplo (para revisar cómo se ve)."""
+    _sonda_publicacion()      # TEMPORAL 16-dic
+    return
     cats_txt, _, _ = leer_palabras()
     ejemplo_amazon(cfg, compilar_categorias(cats_txt) + [dict(CATEGORIA_JUEGOS_GRATIS)])
 
