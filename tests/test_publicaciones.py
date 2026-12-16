@@ -311,6 +311,11 @@ class TestVigilar(Base):
 class TestPrecioAhora(unittest.TestCase):
     def setUp(self):
         self.cfg = cfg()
+        self.keepa = mock.patch.object(radar, "precio_keepa_ocr", lambda asin: None)     # nunca a la red
+        self.keepa.start()
+
+    def tearDown(self):
+        self.keepa.stop()
 
     def test_precioreal_oferta_exacta(self):
         sc = {"checkedLink": {"offerIds": ["amz"]}, "product": {"offers": [

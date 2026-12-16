@@ -3573,11 +3573,16 @@ def precio_ahora(u: str, cfg: dict, ctx: dict) -> dict | None:
                 ids = (sc.get("checkedLink") or {}).get("offerIds") or []
                 prod = sc.get("product") if isinstance(sc.get("product"), dict) else {}
                 of = next((x for x in prod.get("offers") or [] if isinstance(x, dict) and x.get("id") in ids), None)
+                _pr_log(f"precio de ahora: checkedLink {sc.get('checkedLink')} · ofertas "
+                        + str([(x.get("shop"), x.get("id"), x.get("price"), x.get("stock"), x.get("condition"),
+                                x.get("channel")) for x in (prod.get("offers") or [])[:12] if isinstance(x, dict)]))
                 if of:
                     precio = of["price"] if isinstance(of.get("price"), (int, float)) and of["price"] > 0 else None
                     agotado = of.get("stock") in ("out_of_stock", "unavailable")
                     if precio is not None or agotado:
                         return {"precio": precio, "disponible": not agotado, "fuente": "PrecioReal"}
+            else:
+                _pr_log(f"precio de ahora: {str((sc or {}).get('_error'))[:120]}")
         except _FalloPR as ex:
             ctx["pr_caido"] = True
             log(f"  Publicaciones: PrecioReal no responde ({ex})")
