@@ -860,7 +860,12 @@ def precioreal_lineas(o: dict) -> list[str]:
 # guarda su código de comparación. Si falla o no encuentra el producto, todo sale igual que antes.
 # --------------------------------------------------------------------------
 PR_MCP_DEFECTO = "https://precioreal.com/mcp"
-PR_MCP: dict = {"iniciado": False, "n": 0}
+PR_MCP: dict = {"iniciado": False, "n": 0, "depurar": False}   # depurar: detalle al log (modo diagnostico)
+
+
+def _pr_log(texto: str):
+    if PR_MCP.get("depurar"):
+        log("    [PrecioReal] " + texto)
 # Su historial es de producto nuevo: con reacondicionados o usados no se compara
 RE_PR_NO_NUEVO = re.compile(r"(?<![a-z])(reacondicionad[oa]s?|renewed|refurbished|usad[oa]s?|segunda mano|como nuevo|"
                             r"seminuev[oa]s?|open ?box|amazon warehouse|grado [abc](?![a-z]))")
@@ -1148,8 +1153,10 @@ def precioreal_conector(o: dict, cfg: dict, ctx: dict) -> dict | None:
     datos = None
     try:
         enlace = _pr_enlace_tienda(o)
+        _pr_log(f"enlace de tienda: {enlace or '(ninguno utilizable)'}")
         if enlace:
             sc = _pr_herramienta(conf, "check_offer_url", {"url": enlace})
+            _pr_log(f"check_offer_url → {sc.get('_error') or (sc.get('product') or {}).get('name') or 'sin ficha'}")
             if sc and not sc.get("_error"):
                 ids = ((sc.get("checkedLink") or {}).get("offerIds") or [])
                 prod = sc.get("product") or {}
@@ -1158,11 +1165,18 @@ def precioreal_conector(o: dict, cfg: dict, ctx: dict) -> dict | None:
                 datos = _pr_resumen(sc, var, o, "enlace", False)
         if datos is None and not RE_PR_LOTE.search(normalizar(titulo)):
             enc = _pr_herramienta(conf, "search_products", {"query": _pr_consulta(titulo)})
+            _pr_log(f"search_products «{_pr_consulta(titulo)}» → "
+                    + "; ".join(f"{p.get('brand')} | {p.get('name')}" for p in (enc.get("products") or [])[:3]
+                                if isinstance(p, dict)) or "nada")
             for prod in (enc.get("products") or [])[:3]:
                 if not isinstance(prod, dict) or not prod.get("slug") or \
                         not _pr_mismo_modelo(titulo, prod.get("name") or "", prod.get("brand")):
+                    _pr_log(f"  no es el mismo modelo: {prod.get('name') if isinstance(prod, dict) else prod}")
                     continue
                 variante, dudosa = _pr_elegir_variante(prod, titulo, prod.get("selectedVariantId"))
+                _pr_log(f"  variantes: {[(v.get('name'), v.get('attributes')) for v in prod.get('variants') or [] if isinstance(v, dict)][:8]}"
+                        f" · propuesta {prod.get('selectedVariantId')} → elegida "
+                        f"{(variante or {}).get('name') if variante else 'ninguna'}{' (dudosa)' if dudosa else ''}")
                 if variante is None:
                     break
                 args = {"slug": prod["slug"]}
@@ -3315,20 +3329,26 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
             precioreal_conector(s, cfg, ctx_pr)
             log("  Para comprobar (PrecioReal): " + (" | ".join(precioreal_conector_lineas(s))
                                                    or "sin datos del conector para este producto"))
-        # 16-dic: el conector de PrecioReal con chollos reales del listado (solo al log)
+        # 16-dic: el conector de PrecioReal con chollos reales de sus categorías y dos de control (solo al log)
+        PR_MCP["depurar"] = True
         vistos = {s["id"] for s in listas[:3]}
         prueba = [dict(o) for o in sorted(ofertas.values(), key=lambda o: -(o.get("grados") or 0))
-                  if o["id"] not in vistos and o.get("precio")][:4]
-        log(f"\nConector de PrecioReal con {len(prueba)} chollos del listado:")
+                  if o["id"] not in vistos and o.get("precio") and clasificar(dict(o), cats, cfg, excluir_global)][:5]
+        prueba += [{"id": "control1", "titulo": "Samsung 990 PRO SSD 2TB NVMe M.2 PCIe 4.0", "precio": 349.99,
+                    "tienda": "Amazon", "destino": "https://www.amazon.es/dp/B0BHJJ9Y77", "asin": "B0BHJJ9Y77"},
+                   {"id": "control2", "titulo": "Sony WH-CH720N Negro, auriculares inalámbricos con cancelación de ruido",
+                    "precio": 59.0, "tienda": "MediaMarkt"}]
+        log(f"\nConector de PrecioReal con {len(prueba)} chollos (los 2 últimos, de control):")
         for o in prueba:
-            try:
-                repasar_pagina(o)
-                completar_destino(o)
-                enriquecer_amazon(o, cfg)
-            except Exception as ex:  # noqa: BLE001
-                log(f"  ({type(ex).__name__} al abrir la oferta)")
-            d = precioreal_conector(o, cfg, ctx_pr)
+            if not str(o["id"]).startswith("control"):
+                try:
+                    repasar_pagina(o)
+                    completar_destino(o)
+                    enriquecer_amazon(o, cfg)
+                except Exception as ex:  # noqa: BLE001
+                    log(f"  ({type(ex).__name__} al abrir la oferta)")
             log(f"  · {o.get('titulo', '')[:70]} · {formatear_precio(o.get('precio'))} · {o.get('tienda')}")
+            d = precioreal_conector(o, cfg, {})
             log("    " + (" | ".join(precioreal_conector_lineas(o)) if d else "sin datos del conector"))
         return 0
 
