@@ -3186,6 +3186,28 @@ def explorar(cfg):
         return res.get("structuredContent") or {}
 
     nombres = {h.get("name") for h in herramientas}
+    for args in ({"slug": "samsung-990-pro-0b0aa102", "variantId": "mv_03d6e9bd3f817f4c9a2c"},):
+        r = llamar("tools/call", {"name": "get_product_offers", "arguments": args}, 7) or {}
+        sc = (r.get("result") or {}).get("structuredContent") or {}
+        prod = sc.get("product") or {}
+        log(f"DUMPM variante: claves sc={sorted(sc)} claves product={sorted(prod)} ofertas={len(prod.get('offers') or [])}")
+        for k in ("priceHistory", "bestOffer", "summary", "verdict"):
+            for donde in (sc, prod):
+                if k in donde:
+                    log(f"DUMPM   {k}: {json.dumps(donde[k], ensure_ascii=False)[:1500]}")
+        log(f"DUMPM   ofertas: {[(o.get('shopName'), o.get('price'), o.get('condition'), o.get('stock'), o.get('shipping')) for o in (prod.get('offers') or [])][:12]}")
+    for u in ("https://www.amazon.es/dp/B0BHJJ9Y77", "https://www.amazon.es/dp/B0CBRTBSNV"):
+        r = llamar("tools/call", {"name": "check_offer_url", "arguments": {"url": u}}, 8) or {}
+        res = r.get("result") or {}
+        sc = res.get("structuredContent") or {}
+        prod = sc.get("product") or {}
+        log(f"DUMPM amazon {u}: error={res.get('isError')} claves={sorted(sc)} nombre={prod.get('name')} "
+            f"checkedLink={json.dumps(sc.get('checkedLink'), ensure_ascii=False)[:300]}")
+        if "priceHistory" in sc or "priceHistory" in prod:
+            log(f"DUMPM   priceHistory: {json.dumps(sc.get('priceHistory') or prod.get('priceHistory'), ensure_ascii=False)[:1200]}")
+        if res.get("isError"):
+            log(f"DUMPM   {json.dumps(res.get('content'), ensure_ascii=False)[:300]}")
+    return
     if "search_products" in nombres:
         props = next(h for h in herramientas if h["name"] == "search_products").get("inputSchema", {}).get("properties", {})
         clave = next((k for k in ("query", "q", "search", "text", "terms") if k in props), next(iter(props), "query"))
