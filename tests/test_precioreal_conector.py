@@ -198,6 +198,41 @@ class TestConectorPrecioReal(unittest.TestCase):
         for titulo, nombre, marca, esperado in casos:
             self.assertEqual(radar._pr_mismo_modelo(titulo, nombre, marca), esperado, f"{titulo} / {nombre}")
 
+    def test_ficha_con_referencia(self):
+        busqueda = {"products": [
+            {"slug": "wd-red-plus-wd40efpx", "name": "Western Digital Red Plus WD40EFPX", "brand": "Western Digital",
+             "selectedVariantId": "v4", "variants": [{"id": "v4", "name": "4 TB", "attributes": {"storage": "4 TB"}}]},
+            {"slug": "wd-red-plus-wd20efpx", "name": "Western Digital Red Plus WD20EFPX", "brand": "Western Digital",
+             "selectedVariantId": "v2", "variants": [{"id": "v2", "name": "2 TB", "attributes": {"storage": "2 TB"}}]}]}
+        ficha = {"product": {"name": "Western Digital Red Plus WD40EFPX",
+                             "variants": busqueda["products"][0]["variants"],
+                             "url": "https://precioreal.com/comparador/productos/wd-red-plus-wd40efpx",
+                             "offers": [oferta("PcComponentes", 139.9, "v4"), oferta("Amazon", 154.99, "v4")]},
+                 "priceHistory": {"status": "available", "usualPrice": 149.9, "minimum": 99.0, "minimumDate": "2025-05-01"}}
+        f = Falso({"check_offer_url": NO_LO_CONOCE, "search_products": busqueda, "get_product_offers": ficha})
+        o = self.o990(titulo='WD Red Plus 4TB NAS Disco Duro Interno 3,5" – 5400 RPM, SATA 6Gb/s, 256MB Caché',
+                      precio=154.99, destino="https://www.amazon.es/dp/B0GFFK7RSG", asin="B0GFFK7RSG")
+        d = self.consultar(o, f)
+        self.assertEqual(f.llamadas[-1][2], {"slug": "wd-red-plus-wd40efpx", "variantId": "v4"})
+        self.assertEqual(d["referencia"], "WD40EFPX")
+        self.assertIn("la referencia WD40EFPX no sale en el título", " ".join(radar.precioreal_conector_lineas(o)))
+        self.assertIn("⚠️ Más barato en PcComponentes: 139,90 €", radar.precioreal_conector_lineas(o))
+        # si la ficha de 2 TB sale antes, se salta y se usa la de 4 TB
+        radar.PR_MCP.update(iniciado=False)
+        al_reves = {"products": list(reversed(busqueda["products"]))}
+        f = Falso({"check_offer_url": NO_LO_CONOCE, "search_products": al_reves, "get_product_offers": ficha})
+        self.assertEqual(self.consultar(dict(o, id="8"), f)["referencia"], "WD40EFPX")
+        self.assertEqual(f.llamadas[-1][2], {"slug": "wd-red-plus-wd40efpx", "variantId": "v4"})
+        # con OTRA referencia en el título, no vale
+        self.assertIsNone(radar._pr_mismo_modelo_por_referencia("WD Red Plus WD40EFZZ 4TB",
+                                                                "Western Digital Red Plus WD40EFPX", "Western Digital"))
+        # sin capacidad en la ficha, tampoco
+        sin_cap = {"products": [dict(busqueda["products"][0], variants=[])]}
+        radar.PR_MCP.update(iniciado=False)
+        f = Falso({"check_offer_url": NO_LO_CONOCE, "search_products": sin_cap, "get_product_offers": ficha})
+        self.assertIsNone(self.consultar(dict(o, id="9"), f))
+        self.assertNotIn("get_product_offers", f.herramientas_usadas())
+
     def test_colores_solo_en_el_nombre(self):
         prod = {"variants": [{"id": "x", "name": "Configuración sin especificar", "attributes": {}},
                              {"id": "n", "name": "Negro", "attributes": {}}, {"id": "a", "name": "Azul", "attributes": {}},

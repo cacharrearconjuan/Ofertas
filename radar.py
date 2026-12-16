@@ -1006,6 +1006,26 @@ def _pr_mismo_modelo(titulo: str, nombre: str, marca: str | None) -> bool:
     return _pr_generacion_cuadra(_pr_tokens(titulo), nombre_t)
 
 
+_PR_RE_REFERENCIA = re.compile(r"^(?=[a-z0-9_]*[a-z])(?=[a-z0-9_]*\d)[a-z0-9_]{6,}$")
+
+
+def _pr_mismo_modelo_por_referencia(titulo: str, nombre: str, marca: str | None) -> str | None:
+    """Segunda pasada: fichas con la referencia en el nombre («Western Digital Red Plus WD40EFPX») cuando el
+    título no la trae. Vale si todo lo demás del nombre está (al menos 2 palabras) y el título no trae OTRA
+    referencia. Devuelve la referencia (para avisar de que no está confirmada) o None."""
+    nombre_t = _pr_tokens(nombre)
+    refs = [w for w in nombre_t if _PR_RE_REFERENCIA.match(w) and w not in _pr_tokens(titulo)]
+    if len(refs) != 1:
+        return None
+    resto = " ".join(w for w in nombre_t if w != refs[0])
+    if len([w for w in _pr_tokens(resto) if w not in _PR_GENERICAS and w not in _pr_tokens(marca)]) < 2:
+        return None
+    if any(_PR_RE_REFERENCIA.match(w) and not _PR_RE_CAP_TOKEN.match(w) and w not in nombre_t
+           and not re.fullmatch(r"\d+(?:gb|tb|mb)(?:/s)?|\d+(?:rpm|mhz|hz)", w) for w in _pr_tokens(titulo)):
+        return None                     # el título trae otra referencia: es otro modelo
+    return refs[0] if _pr_mismo_modelo(titulo, resto, marca) else None
+
+
 def _pr_generacion_cuadra(titulo_t: list, nombre_t: list) -> bool:
     """«AirPods Pro 3» no es «AirPods Pro 2», ni «iPhone 16» es «iPhone 15»: el número que va justo detrás de
     una palabra del modelo tiene que ser el mismo en el título y en el producto (si alguno lo lleva)."""
@@ -1246,9 +1266,22 @@ def precioreal_conector(o: dict, cfg: dict, ctx: dict) -> dict | None:
                 _pr_log(f"search_products «{consulta}» → "
                         + ("; ".join(f"{p.get('brand')} | {p.get('name')}" for p in productos) or "nada"))
                 prod = next((p for p in productos if _pr_mismo_modelo(titulo, p.get("name") or "", p.get("brand"))), None)
+                referencia = None
+                if prod is not None:
+                    variante, dudosa = _pr_elegir_variante(prod, titulo, prod.get("selectedVariantId"))
+                else:       # ¿una ficha con la referencia en el nombre? Solo si su capacidad cuadra con el título
+                    for p in productos:
+                        ref = _pr_mismo_modelo_por_referencia(titulo, p.get("name") or "", p.get("brand"))
+                        if not ref:
+                            continue
+                        v, dud = _pr_elegir_variante(p, titulo, p.get("selectedVariantId"))
+                        if v and any(any(c in normalizar(str(k)) for c in _PR_CLAVES_CAPACIDAD)
+                                     for k in (_pr_atributos(v) or {})):
+                            prod, referencia, variante, dudosa = p, ref, v, dud
+                            break
+                        _pr_log(f"  {p.get('name')}: referencia {ref} sin confirmar y sin la capacidad del título; no se usa")
                 if prod is None:
                     continue                    # nada, o no es el mismo modelo: probar una búsqueda más corta
-                variante, dudosa = _pr_elegir_variante(prod, titulo, prod.get("selectedVariantId"))
                 _pr_log(f"  {prod.get('name')}: variantes {[(v.get('name'), v.get('attributes')) for v in prod.get('variants') or [] if isinstance(v, dict)][:8]}"
                         f" · propuesta {prod.get('selectedVariantId')} → elegida "
                         f"{(variante or {}).get('name') if variante else 'ninguna'}{' (dudosa)' if dudosa else ''}")
@@ -1259,6 +1292,8 @@ def precioreal_conector(o: dict, cfg: dict, ctx: dict) -> dict | None:
                     sc = _pr_herramienta(conf, "get_product_offers", args)
                     if sc and not sc.get("_error"):
                         datos = _pr_resumen(sc, variante.get("id"), o, "busqueda", dudosa)
+                        if datos and referencia:
+                            datos["referencia"] = referencia.upper()
                 break                           # mismo modelo encontrado: no se sigue buscando
     except _FalloPR as ex:
         ctx["pr_caido"] = True          # no volver a esperarlo en esta ronda
@@ -1313,7 +1348,9 @@ def precioreal_conector_lineas(o: dict) -> list[str]:
     if lineas and (d.get("via") == "busqueda" or d.get("dudosa")):
         lineas.append(f"<i>Comparado con «{e(d.get('producto') or '')}»"
                       + (", buscado por nombre" if d.get("via") == "busqueda" else "")
-                      + (" (el color puede ser otro)" if d.get("dudosa") else "") + "</i>")
+                      + (" (el color puede ser otro)" if d.get("dudosa") else "")
+                      + (f" (la referencia {e(d['referencia'])} no sale en el título: compruébala)"
+                         if d.get("referencia") else "") + "</i>")
     return lineas
 
 
@@ -2380,7 +2417,9 @@ def _ia_contenido(o: dict, cats_por_id: dict) -> str:
             trozos.append(f"{pc['tiendas']} tiendas con este producto")
         datos.append(f"Comparador PrecioReal (tiendas de España, producto nuevo, «{pc.get('producto')}"
                      + ("», encontrado buscando por nombre" if pc.get("via") == "busqueda" else "», por el enlace de la tienda")
-                     + (", el color puede ser otro" if pc.get("dudosa") else "") + "): " + "; ".join(trozos) + ".")
+                     + (", el color puede ser otro" if pc.get("dudosa") else "")
+                     + (f", la referencia {pc['referencia']} no está confirmada" if pc.get("referencia") else "")
+                     + "): " + "; ".join(trozos) + ".")
     tb = euros_por_tb(o)
     if tb:
         datos.append(f"Precio por TB: {formatear_precio(tb)}/TB")
