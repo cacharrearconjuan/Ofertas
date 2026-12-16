@@ -139,6 +139,18 @@ class TestConectorPrecioReal(unittest.TestCase):
         with mock.patch.object(radar.urllib.request, "urlopen", falso):
             return radar.precioreal_conector(o, self.cfg, {} if ctx is None else ctx)
 
+    @staticmethod
+    def sin_datos(o, ident):
+        return {**{k: v for k, v in o.items() if k != "pr_conector"}, "id": ident}
+
+    def test_no_pregunta_dos_veces(self):
+        f = Falso({"check_offer_url": FICHA_RAZER})
+        o = {"id": "2", "titulo": "Razer BlackShark V2 HyperSpeed", "tienda": "Amazon", "precio": 83.99,
+             "destino": "https://www.amazon.es/dp/B0CBRTBSNV", "asin": "B0CBRTBSNV"}
+        self.consultar(o, f)
+        self.consultar(o, f)
+        self.assertEqual(f.herramientas_usadas(), ["check_offer_url"])
+
     def o990(self, **extra):
         o = {"id": "1", "titulo": "Samsung 990 PRO SSD 2TB NVMe M.2 PCIe 4.0", "tienda": "Amazon", "precio": 349.99,
              "destino": "https://www.amazon.es/dp/B0BHJJ9Y77?tag=cacharrear0b-21", "asin": "B0BHJJ9Y77",
@@ -221,7 +233,7 @@ class TestConectorPrecioReal(unittest.TestCase):
         radar.PR_MCP.update(iniciado=False)
         al_reves = {"products": list(reversed(busqueda["products"]))}
         f = Falso({"check_offer_url": NO_LO_CONOCE, "search_products": al_reves, "get_product_offers": ficha})
-        self.assertEqual(self.consultar(dict(o, id="8"), f)["referencia"], "WD40EFPX")
+        self.assertEqual(self.consultar(self.sin_datos(o, "8"), f)["referencia"], "WD40EFPX")
         self.assertEqual(f.llamadas[-1][2], {"slug": "wd-red-plus-wd40efpx", "variantId": "v4"})
         # con OTRA referencia en el título, no vale
         self.assertIsNone(radar._pr_mismo_modelo_por_referencia("WD Red Plus WD40EFZZ 4TB",
@@ -230,7 +242,7 @@ class TestConectorPrecioReal(unittest.TestCase):
         sin_cap = {"products": [dict(busqueda["products"][0], variants=[])]}
         radar.PR_MCP.update(iniciado=False)
         f = Falso({"check_offer_url": NO_LO_CONOCE, "search_products": sin_cap, "get_product_offers": ficha})
-        self.assertIsNone(self.consultar(dict(o, id="9"), f))
+        self.assertIsNone(self.consultar(self.sin_datos(o, "9"), f))
         self.assertNotIn("get_product_offers", f.herramientas_usadas())
 
     def test_colores_solo_en_el_nombre(self):

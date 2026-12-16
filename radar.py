@@ -3645,7 +3645,7 @@ def ejemplo_amazon(cfg, cats):
         return
     amazon = sorted((o for o in ofertas.values() if "amazon" in normalizar(o.get("tienda"))
                      and o.get("grados") is not None and tipo_hilo(o) == "oferta"),
-                    key=lambda o: -o["grados"])
+                    key=lambda o: (not clasificar(dict(o), cats, cfg, None), -o["grados"]))   # sus categorías primero
     if not amazon:
         log("Ahora mismo no hay ofertas de Amazon en portada para el ejemplo.")
         return
@@ -3656,11 +3656,13 @@ def ejemplo_amazon(cfg, cats):
         repasar_pagina(o)
         completar_destino(o)
         enriquecer_amazon(o, cfg)
-        precioreal_conector(o, cfg, ctx_pr)
-        nota = (2 if o.get("pr_conector") else 0) + (1 if o.get("precioreal") else 0)
+        en_categoria = bool(clasificar(dict(o), cats, cfg, None))
+        if en_categoria:
+            precioreal_conector(o, cfg, ctx_pr)
+        nota = (4 if en_categoria else 0) + (2 if o.get("pr_conector") else 0) + (1 if o.get("precioreal") else 0)
         if s is None or nota > s["_nota"]:
             s = dict(o, _nota=nota)
-        if nota == 3:
+        if nota == 7:
             break
     s.pop("_nota", None)
     log(f"Ejemplo: {s.get('titulo', '')[:80]}")
