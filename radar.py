@@ -2667,9 +2667,10 @@ def ia_texto(r: dict, o: dict, cats_por_id: dict, aviso: str = "") -> str:
 
 # 16-dic: lo que también interesa a quien recibe el aviso reenviado: el 📊 de PrecioReal y el 💡 de la IA
 RE_IA_SIN_DATOS = re.compile(
-    r"no hay (suficientes? |bastantes? )?(datos|informacion|historial)|sin (datos|informacion|historial)|"
-    r"faltan datos|no (se )?pued[eo][ns]? (saber|valorar|determinar|comparar|confirmar|evaluar)|"
-    r"(imposible|no es posible) (saber|valorar|determinar|evaluar)")
+    r"no hay (suficientes? |bastantes? )?(datos|informacion|historial|precio)|sin (datos|informacion|historial|precio)|"
+    r"faltan datos|no (se )?pued[eo][ns]? (saber|valorar|determinar|comparar|confirmar|evaluar|analizar)|"
+    r"(imposible|no es posible) (saber|valorar|determinar|evaluar|analizar)|no (aplica|procede|es aplicable)|"
+    r"no tiene precio")
 
 
 def _ia_sin_datos(v: str) -> bool:
@@ -2689,7 +2690,8 @@ def lineas_para_el_aviso(o: dict) -> list[tuple[str, str]]:
     if resumen:
         lineas.append(("pr", resumen))
     v = ((o.get("_ia") or {}).get("veredicto") or "").strip()
-    if v and not _ia_sin_datos(v) and not es_ingles(v):
+    gratis = o.get("precio") == 0 or "juegos_gratis" in (o.get("categorias") or [])   # sin precio que valorar
+    if v and not gratis and not _ia_sin_datos(v) and not es_ingles(v):
         lineas.append(("ia", f"🤖💡 {e(v)}"))
     return lineas
 

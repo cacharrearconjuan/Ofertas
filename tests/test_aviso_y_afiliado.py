@@ -176,6 +176,16 @@ class TestAvisoQueSeReenvia(unittest.TestCase):
                   "Precio un 43 % por debajo del anterior (21 €)."):
             self.assertFalse(radar._ia_sin_datos(v), v)
 
+    def test_gratis_o_no_aplica_no_va_al_aviso(self):
+        # caso real del 16-dic: promo «6 meses gratis de Google AI Pro» con Samsung
+        v = ("No aplica análisis de precio por ser una suscripción gratuita vinculada a la compra de un "
+             "dispositivo; el valor depende del coste del hardware.")
+        self.assertTrue(radar._ia_sin_datos(v))
+        for extra in ({"precio": None, "categorias": ["juegos_gratis"]}, {"precio": 0}):
+            o = dino(pr_conector={}, **extra)
+            o["_ia"]["veredicto"] = "Gratis durante seis meses, sin permanencia."
+            self.assertNotIn("💡", radar.mensaje(o, CATS), extra)
+
     def test_sin_conector_va_el_veredicto(self):
         o = dino(pr_conector={})
         o["_ia"]["veredicto"] = "Precio un 43 % por debajo del anterior (21 €)."
