@@ -1050,20 +1050,54 @@ def _pr_elegir_variante(prod: dict, titulo: str, preferida: str | None) -> tuple
 _PR_RUIDO = re.compile(r"(?<![a-z])(oferta|chollo|chollazo|error de precio|minimo historico|precio minimo|"
                        r"envio gratis|rebajad[oa]s?|black friday|cyber monday|cupon|codigo|solo hoy|hoy|desde|"
                        r"precio|por solo|mas barato)(?![a-z])")
+# Palabras que sobran al buscar: el buscador de PrecioReal encuentra «Samsung 990 PRO 2TB», pero no
+# «samsung 990 pro ssd 2tb nvme m.2 pcie 4.0» (16-dic, probado con chollos reales)
+_PR_FUERA_CONSULTA = set("""de del la el los las y con para en por a al sin hasta tipo e o u ssd nvme m.2 m2 pcie sata
+gen3 gen4 gen5 nas hdd disco discos duro duros interno interna externo externa portatil portatiles unidad estado
+solido tarjeta tarjetas memoria auriculares auricular cascos inalambricos inalambrico inalambricas bluetooth
+cancelacion ruido activa anc alta velocidad lectura escritura clase rpm gaming raton teclado monitor pulgadas pack
+nuevo nueva compatible incluye edicion version modelo negro negra blanco blanca azul gris plata rojo roja verde rosa
+morado amarillo dorado cache estuche carga disipador heatsink mando mandos amazon pccomponentes mediamarkt aliexpress fnac carrefour worten ebay
+miravia coolmod lidl alcampo xtralife tradeinn powerplanet""".split())    # los colores en inglés no: WD Red, WD_BLACK
+_PR_TIENDA_AL_FINAL = re.compile(r"\s+(en|de)\s+(amazon|pccomponentes|mediamarkt|aliexpress|fnac|carrefour|worten|ebay|"
+                                 r"miravia|coolmod|el corte ingles|lidl|alcampo|xtralife|tradeinn|powerplanet)\b.*$")
+_PR_RE_CAP_TOKEN = re.compile(r"^\d+(?:[.,]\d+)?(?:tb|gb)$")
 
 
-def _pr_consulta(titulo: str) -> str:
-    """Lo que se busca en PrecioReal: el título sin precios ni palabras de chollo, y sin lo que va tras « - »."""
+def _pr_consultas(titulo: str) -> list[str]:
+    """Hasta 3 búsquedas, de más a menos concreta: marca y modelo con la capacidad, sin la capacidad, y la
+    marca con la referencia (lo que lleva cifras y letras: «wh-ch720n», «sn850x»)."""
     t = normalizar(titulo)
+    t = re.sub(r"[‐-―−]", "-", t)                          # guiones raros → «-»
+    t = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", t)                           # lo que va entre paréntesis
     t = re.sub(r"\d+(?:[.,]\d+)?\s?(?:€|eur(?:os)?)(?![a-z])|€\s?\d+(?:[.,]\d+)?", " ", t)
-    for sep in (" - ", " | ", " – ", " — "):
-        if sep in t and len(_pr_tokens(t.split(sep)[0])) >= 2:
-            t = t.split(sep)[0]
+    t = _PR_TIENDA_AL_FINAL.sub("", t)                                     # «… en Amazon»
     t = _PR_RUIDO.sub(" ", t)
-    t = re.sub(r"\s+", " ", re.sub(r"[^\w .,/+-]", " ", t)).strip()
-    t = re.sub(r"\s+en\s+\S+(\s+\S+){0,2}$", "", t)            # «… en Amazon», «… en El Corte Inglés»
-    t = re.sub(r"\s+(por|en|a|de|con)$", "", t).strip(" ,.-")
-    return " ".join(t.split()[:14])[:150]
+    t = re.sub(r"(?<![a-z0-9])(\d+(?:[.,]\d+)?)\s+(tb|gb)(?![a-z])", r"\1\2", t)   # «5 TB» → «5tb»
+    capacidad = []
+    for c in re.findall(r"(?<![a-z0-9])\d+(?:[.,]\d+)?(?:tb|gb)(?![a-z/])", t):     # de todo el título
+        if c not in capacidad:
+            capacidad.append(c)
+    t = re.split(r"\s(?:para|compatible con|compatible|for)\s", t)[0]     # «… para PS5»: compatibilidad, no el modelo
+    t = re.sub(r"(?<![a-z0-9])\d+[.,]\d+(?![a-z0-9])", " ", t)           # «3,5"», «4.0»: datos técnicos
+    contenido = []
+    for w in re.split(r"[\s,;:|/!¡?¿\"'+]+", t):
+        w = w.strip(".-–—_*")
+        if not w or w in _PR_FUERA_CONSULTA or (len(w) == 1 and not w.isdigit()) or _PR_RE_CAP_TOKEN.match(w):
+            continue
+        if re.fullmatch(r"\d+[.,]\d+|\d+(?:rpm|mb|mhz|hz|w|mm|cm|gb)|20[2-3]\d", w):
+            continue                     # «3,5», «4.0», «5400rpm», «6gb» (de 6Gb/s), «2026»: datos técnicos
+        if w.isdigit() and (len(contenido) >= 5 or (len(w) >= 3 and len(contenido) >= 3)):
+            continue                     # «… 5400 RPM» tarde no es el modelo; «9100 PRO» y «AirPods Pro 3» sí
+        if w not in contenido:
+            contenido.append(w)
+    consultas = []
+    for c in (" ".join(contenido[:4] + capacidad[:1]), " ".join(contenido[:3]),
+              " ".join(contenido[:1] + [w for w in contenido[1:6] if re.search(r"\d", w) and re.search(r"[a-z]", w)])):
+        c = c.strip()[:150]
+        if len(c.split()) >= 2 and c not in consultas:
+            consultas.append(c)
+    return consultas
 
 
 def _pr_enlace_tienda(o: dict) -> str | None:
@@ -1164,28 +1198,26 @@ def precioreal_conector(o: dict, cfg: dict, ctx: dict) -> dict | None:
                             if isinstance(of, dict) and of.get("id") in ids and of.get("variantId")), None)
                 datos = _pr_resumen(sc, var, o, "enlace", False)
         if datos is None and not RE_PR_LOTE.search(normalizar(titulo)):
-            enc = _pr_herramienta(conf, "search_products", {"query": _pr_consulta(titulo)})
-            _pr_log(f"search_products «{_pr_consulta(titulo)}» → "
-                    + "; ".join(f"{p.get('brand')} | {p.get('name')}" for p in (enc.get("products") or [])[:3]
-                                if isinstance(p, dict)) or "nada")
-            for prod in (enc.get("products") or [])[:3]:
-                if not isinstance(prod, dict) or not prod.get("slug") or \
-                        not _pr_mismo_modelo(titulo, prod.get("name") or "", prod.get("brand")):
-                    _pr_log(f"  no es el mismo modelo: {prod.get('name') if isinstance(prod, dict) else prod}")
-                    continue
+            for consulta in _pr_consultas(titulo):
+                enc = _pr_herramienta(conf, "search_products", {"query": consulta})
+                productos = [p for p in (enc.get("products") or [])[:3] if isinstance(p, dict) and p.get("slug")]
+                _pr_log(f"search_products «{consulta}» → "
+                        + ("; ".join(f"{p.get('brand')} | {p.get('name')}" for p in productos) or "nada"))
+                prod = next((p for p in productos if _pr_mismo_modelo(titulo, p.get("name") or "", p.get("brand"))), None)
+                if prod is None:
+                    continue                    # nada, o no es el mismo modelo: probar una búsqueda más corta
                 variante, dudosa = _pr_elegir_variante(prod, titulo, prod.get("selectedVariantId"))
-                _pr_log(f"  variantes: {[(v.get('name'), v.get('attributes')) for v in prod.get('variants') or [] if isinstance(v, dict)][:8]}"
+                _pr_log(f"  {prod.get('name')}: variantes {[(v.get('name'), v.get('attributes')) for v in prod.get('variants') or [] if isinstance(v, dict)][:8]}"
                         f" · propuesta {prod.get('selectedVariantId')} → elegida "
                         f"{(variante or {}).get('name') if variante else 'ninguna'}{' (dudosa)' if dudosa else ''}")
-                if variante is None:
-                    break
-                args = {"slug": prod["slug"]}
-                if variante.get("id"):
-                    args["variantId"] = variante["id"]
-                sc = _pr_herramienta(conf, "get_product_offers", args)
-                if sc and not sc.get("_error"):
-                    datos = _pr_resumen(sc, variante.get("id"), o, "busqueda", dudosa)
-                break
+                if variante is not None:
+                    args = {"slug": prod["slug"]}
+                    if variante.get("id"):
+                        args["variantId"] = variante["id"]
+                    sc = _pr_herramienta(conf, "get_product_offers", args)
+                    if sc and not sc.get("_error"):
+                        datos = _pr_resumen(sc, variante.get("id"), o, "busqueda", dudosa)
+                break                           # mismo modelo encontrado: no se sigue buscando
     except _FalloPR as ex:
         ctx["pr_caido"] = True          # no volver a esperarlo en esta ronda
         log(f"  PrecioReal (conector): {ex}")
