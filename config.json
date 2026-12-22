@@ -14,12 +14,19 @@
     "https://www.chollometro.com/",
     "https://www.chollometro.com/nuevos",
     "https://www.chollometro.com/nuevos?page=2",
+    "https://www.chollometro.com/search?q=error+de+precio"
+  ],
+  "paginas_busqueda": [
     "https://www.chollometro.com/search?q=ssd",
     "https://www.chollometro.com/search?q=disco+duro",
     "https://www.chollometro.com/search?q=nvme",
     "https://www.chollometro.com/search?q=m.2",
     "https://www.chollometro.com/search?q=microsd",
-    "https://www.chollometro.com/search?q=error+de+precio"
+    "https://www.chollometro.com/search?q=ps5",
+    "https://www.chollometro.com/search?q=mini+pc",
+    "https://www.chollometro.com/search?q=fire+tv",
+    "https://www.chollometro.com/search?q=nas",
+    "https://www.chollometro.com/search?q=monitor"
   ],
   "tiendas_permitidas": [],
   "temas_por_tienda": {
@@ -47,7 +54,12 @@
       "url": "https://www.ofertitas.es/feed/",
       "descuento_minimo": 20,
       "solo_categorias": [
-        "ssd_m_2_y_discos"
+        "ssd_m_2_y_discos",
+        "ps5_y_ps4",
+        "fire_tv",
+        "mandos",
+        "monitores",
+        "redes_y_wifi"
       ]
     },
     {
@@ -156,6 +168,22 @@
         "parametros": {
           "reasoning_effort": "low"
         }
+      },
+      {
+        "nombre": "gemini-3.5-flash-lite",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key_env": "GEMINI_API_KEY",
+        "modelo": "gemini-3.5-flash-lite",
+        "timeout": 45,
+        "max_tokens": 4000
+      },
+      {
+        "nombre": "gemini-3.1-flash-lite",
+        "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "key_env": "GEMINI_API_KEY",
+        "modelo": "gemini-3.1-flash-lite",
+        "timeout": 45,
+        "max_tokens": 4000
       },
       {
         "nombre": "openrouter",

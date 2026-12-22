@@ -32,7 +32,7 @@ def respuesta(contenido):
 class TestIA(unittest.TestCase):
     def setUp(self):
         self.env = mock.patch.dict(os.environ, {"SUPER_IA_URL": "https://ia.ejemplo/v1", "SUPER_IA_KEY": "k",
-                                                "GROQ_API_KEY": "g", "OPENROUTER_API_KEY": ""})
+                                                "GROQ_API_KEY": "g", "GEMINI_API_KEY": "", "OPENROUTER_API_KEY": ""})
         self.env.start()
         self.cfg = json.load(open(os.path.join(os.path.dirname(radar.__file__), "config.json")))
         self.cats = {"ssd": {"nombre": "SSD, M.2 y discos"}}
@@ -139,7 +139,8 @@ class TestAuditoria(unittest.TestCase):
 
     def test_sin_tiempo_no_cuenta_como_fallo(self):
         estado = {}
-        with mock.patch.dict(os.environ, {"SUPER_IA_URL": "https://x/v1", "SUPER_IA_KEY": "k", "GROQ_API_KEY": "g"}):
+        with mock.patch.dict(os.environ, {"SUPER_IA_URL": "https://x/v1", "SUPER_IA_KEY": "k", "GROQ_API_KEY": "g",
+                                          "GEMINI_API_KEY": "", "OPENROUTER_API_KEY": ""}):
             cfg = json.load(open(os.path.join(os.path.dirname(radar.__file__), "config.json")))
             ctx = {"segundos": 89}
             r = radar.ia_revisar({"id": 1, "titulo": "x", "categorias": []}, cfg, {}, ctx, estado)

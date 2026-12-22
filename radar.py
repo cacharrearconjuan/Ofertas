@@ -35,7 +35,9 @@ from __future__ import annotations
 
 import argparse
 import email.utils
+import hashlib
 import html
+import ipaddress
 import json
 import os
 import re
@@ -61,6 +63,10 @@ DIR_DATOS = Path(os.environ.get("RADAR_DATOS", BASE / "datos"))
 RUTA_ESTADO = DIR_DATOS / "estado.json"
 RUTA_OFERTAS = DIR_DATOS / "ofertas.json"
 
+MAX_DESCARGA_BYTES = 15 * 1024 * 1024
+MAX_PRECIOREAL_BYTES = 5 * 1024 * 1024
+MAX_IA_BYTES = 2 * 1024 * 1024
+
 UA = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/130.0 Safari/537.36")
 
@@ -72,6 +78,80 @@ TIENDAS_CONOCIDAS = [
     "Microsoft Store", "Back Market", "Wallapop", "Temu", "Shein", "Aussar",
     "Neobyte", "LDLC", "Vodafone", "Orange", "Movistar",
 ]
+
+_RE_URL_LOG = re.compile(
+    r"https?://(?:[^/\s?#@]+@)?(\[[0-9A-Fa-f:]+\]|[^/\s?#:]+)(?::\d+)?(?:[/?#][^\s<>\"'\)\]]*)?",
+    re.I,
+)
+_RE_BOT_TOKEN = re.compile(r"/bot\d+:[A-Za-z0-9_-]+")
+_RE_KEY_PARAM = re.compile(r"([?&]key=)[^&\s\"'<>)\]]+", re.I)
+_RE_IPV4 = re.compile(r"(?<![\d.])(\d{1,3}(?:\.\d{1,3}){3})(?![\d.])")
+_RE_IPV6 = re.compile(r"(?<![0-9A-Fa-f:])(\[?[0-9A-Fa-f:]{2,39}(?:%[A-Za-z0-9_.-]+)?\]?)(?![0-9A-Fa-f:])")
+
+
+def _enmascarar_ipv4(m: re.Match) -> str:
+    try:
+        ipaddress.IPv4Address(m.group(1))
+        return "[ip]"
+    except ValueError:
+        return m.group(0)
+
+
+def _enmascarar_ipv6(m: re.Match) -> str:
+    bruto = m.group(1)
+    if ":" not in bruto:
+        return bruto
+    limpio = bruto.strip("[]").split("%", 1)[0]
+    try:
+        ipaddress.IPv6Address(limpio)
+        return "[ip]"
+    except ValueError:
+        return bruto
+
+
+def sin_urls(texto) -> str:
+    """Enmascara URLs dejando solo el host, oculta IPv4/IPv6 y redacta tokens de Telegram y parámetros key=."""
+    s = str(texto or "")
+    s = _RE_URL_LOG.sub(r"\1", s)
+    s = _RE_BOT_TOKEN.sub("/bot***", s)
+    s = _RE_KEY_PARAM.sub(r"\1***", s)
+    s = _RE_IPV6.sub(_enmascarar_ipv6, s)
+    s = _RE_IPV4.sub(_enmascarar_ipv4, s)
+    return s
+
+
+def _url_publica(url: str | None) -> bool:
+    """Valida sin DNS que la URL use http/https y no apunte a localhost, dominios internos ni IPs no globales."""
+    if not isinstance(url, str) or not url or any(c.isspace() or ord(c) < 32 for c in url):
+        return False
+    try:
+        p = urllib.parse.urlsplit(url)
+    except ValueError:
+        return False
+    if p.scheme.lower() not in ("http", "https"):
+        return False
+    host = (p.hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if not ip.is_global:
+            return False
+        mapped = getattr(ip, "ipv4_mapped", None)
+        if mapped is not None and not mapped.is_global:
+            return False
+        return True
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        return False
+    if "." not in host:
+        return False
+    ultima = host.rsplit(".", 1)[-1]
+    if ultima.isdigit() or ultima.startswith("0x"):
+        return False
+    return True
 
 
 def log(*args):
@@ -305,7 +385,27 @@ def es_amazon(o: dict) -> bool:
 # --------------------------------------------------------------------------
 # Descargas
 # --------------------------------------------------------------------------
+def _leer_con_tope(resp, tope: int, etiqueta: str) -> bytes:
+    datos = resp.read(tope + 1)
+    if len(datos) > tope:
+        raise RuntimeError(f"Respuesta demasiado grande ({etiqueta})")
+    return datos
+
+
+class _RedireccionPublica(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        destino = urllib.parse.urljoin(req.full_url, newurl)
+        if not _url_publica(destino):
+            raise ValueError(f"Redirección bloqueada a URL no pública ({sin_urls(destino)})")
+        return super().redirect_request(req, fp, code, msg, headers, destino)
+
+
+_abridor_publico = urllib.request.build_opener(_RedireccionPublica)
+
+
 def descargar(url: str, intentos: int = 2) -> bytes:
+    if not _url_publica(url):
+        raise ValueError(f"URL no pública bloqueada ({sin_urls(url)})")
     req = urllib.request.Request(url, headers={
         "User-Agent": UA,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -314,8 +414,8 @@ def descargar(url: str, intentos: int = 2) -> bytes:
     ultimo = None
     for i in range(intentos + 1):
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
-                return r.read()
+            with _abridor_publico.open(req, timeout=30) as r:
+                return _leer_con_tope(r, MAX_DESCARGA_BYTES, sin_urls(url))
         except urllib.error.HTTPError as ex:
             ultimo = ex
             if ex.code in (401, 403, 404, 410):
@@ -323,7 +423,7 @@ def descargar(url: str, intentos: int = 2) -> bytes:
         except (urllib.error.URLError, TimeoutError, ConnectionError) as ex:
             ultimo = ex
         time.sleep(3 * (i + 1))
-    raise ultimo or RuntimeError(f"No se pudo descargar {url}")
+    raise ultimo or RuntimeError(f"No se pudo descargar {sin_urls(url)}")
 
 
 class _SinRedireccion(urllib.request.HTTPRedirectHandler):
@@ -339,6 +439,8 @@ def seguir_redirecciones(url: str, saltos: int = 5) -> str:
     for _ in range(saltos):
         if extraer_asin(url):
             return url
+        if not _url_publica(url):
+            return ""
         req = urllib.request.Request(url, headers={"User-Agent": UA}, method="GET")
         try:
             with _abridor_sin_redireccion.open(req, timeout=15) as r:
@@ -349,7 +451,10 @@ def seguir_redirecciones(url: str, saltos: int = 5) -> str:
             destino = ex.headers.get("Location") if ex.code in (301, 302, 303, 307, 308) else None
             if not destino:
                 return url
-            url = urllib.parse.urljoin(url, destino)
+            siguiente = urllib.parse.urljoin(url, destino)
+            if not _url_publica(siguiente):
+                return ""
+            url = siguiente
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             return url
     return url
@@ -364,13 +469,13 @@ def destino_real(url: str, saltos: int = 6) -> str | None:
     """Convierte el enlace de salida de la fuente (chollometro.com/visit/...) en el enlace real de la tienda,
     para que al reenviar el aviso no aparezca la web de origen. Devuelve None si no se puede."""
     for _ in range(saltos):
-        if not url:
+        if not url or not _url_publica(url):
             return None
         if not _es_de_la_fuente(url):
             return url
         q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
         dentro = next((q[k][0] for k in ("url", "u", "target", "dest") if q.get(k)), None)
-        if dentro and dentro.startswith("http"):
+        if dentro and dentro.startswith(("http://", "https://")) and _url_publica(dentro):
             url = dentro
             continue
         req = urllib.request.Request(url, headers={"User-Agent": UA}, method="GET")
@@ -379,14 +484,17 @@ def destino_real(url: str, saltos: int = 6) -> str | None:
                 cuerpo = r.read(300_000).decode("utf-8", "replace")
                 m = re.search(r'(?:url=|location(?:\.href)?\s*=\s*["\']|href=["\'])(https?://[^"\'\s<>]+)', cuerpo, re.I)
                 nuevo = html.unescape(m.group(1)) if m else None
-                if not nuevo or nuevo == url:
+                if not nuevo or nuevo == url or not _url_publica(nuevo):
                     return None
                 url = nuevo
         except urllib.error.HTTPError as ex:
             loc = ex.headers.get("Location") if ex.code in (301, 302, 303, 307, 308) else None
             if not loc:
                 return None
-            url = urllib.parse.urljoin(url, loc)
+            siguiente = urllib.parse.urljoin(url, loc)
+            if not _url_publica(siguiente):
+                return None
+            url = siguiente
         except (urllib.error.URLError, TimeoutError, ConnectionError):
             return None
     return None if _es_de_la_fuente(url) else url
@@ -470,7 +578,7 @@ def _recorrer(x):
 
 
 def _url(v) -> str | None:
-    return v if isinstance(v, str) and v.startswith(("http", "file:")) else None
+    return v if isinstance(v, str) and v.startswith(("http://", "https://")) else None
 
 
 def _hilo_desde_json(d: dict) -> dict | None:
@@ -644,7 +752,7 @@ def buscar_asin(o: dict) -> str | None:
     if o.get("asin"):
         return o["asin"]
     asin = extraer_asin(o.get("destino"))
-    if not asin and o.get("destino", "") and o["destino"].startswith("http"):
+    if not asin and o.get("destino", "") and o["destino"].startswith(("http://", "https://")):
         final = seguir_redirecciones(o["destino"])
         asin = extraer_asin(final)
         if asin:
@@ -672,7 +780,7 @@ def keepa_grafica_bytes(asin: str) -> bytes | None:
     try:
         datos = descargar(url, intentos=1)
     except Exception as ex:  # noqa: BLE001
-        log(f"  Gráfica de Keepa no disponible ({ex})")
+        log(f"  Gráfica de Keepa no disponible ({sin_urls(ex)})")
         return None
     return datos if datos[:4] == b"\x89PNG" or datos[:3] == b"\xff\xd8\xff" else None
 
@@ -699,10 +807,10 @@ def keepa_veredicto(asin: str, precio_oferta: float | None, cfg_keepa: dict) -> 
     try:
         datos = json.loads(descargar(url, intentos=1))
     except Exception as ex:  # noqa: BLE001
-        log(f"  Keepa {asin}: error ({ex})")
+        log(f"  Keepa {asin}: error ({sin_urls(ex)})")
         return None
     if datos.get("error"):
-        log(f"  Keepa {asin}: {datos['error']}")
+        log(f"  Keepa {asin}: {sin_urls(datos['error'])}")
         return None
     productos = datos.get("products") or []
     stats = (productos[0] or {}).get("stats") if productos else None
@@ -757,9 +865,9 @@ def _precioreal_json(ruta: str):
     req = urllib.request.Request(PRECIOREAL + ruta, headers={"User-Agent": UA, "Accept": "application/json"})
     try:
         with urllib.request.urlopen(req, timeout=15) as r:
-            return json.loads(r.read())
+            return json.loads(_leer_con_tope(r, MAX_PRECIOREAL_BYTES, sin_urls(ruta)[:70]))
     except Exception as ex:  # noqa: BLE001
-        log(f"  PrecioReal {ruta[:70]}: {ex}")
+        log(f"  PrecioReal {sin_urls(ruta)[:70]}: {sin_urls(ex)}")
         return None
 
 
@@ -1165,7 +1273,7 @@ def _pr_consultas(titulo: str) -> list[str]:
 def _pr_enlace_tienda(o: dict) -> str | None:
     """Enlace limpio de la tienda para preguntar por él (Amazon España por ASIN; sin etiquetas de afiliado)."""
     d = o.get("destino") or ""
-    if not d.startswith("http"):
+    if not d.startswith(("http://", "https://")):
         return None
     u = urllib.parse.urlparse(d)
     host = u.netloc.lower()
@@ -1506,7 +1614,7 @@ def completar_destino(s: dict):
     if str(s.get("id", "")).isdigit() and (s.get("enlace") or "").startswith(WEB):
         s["destino"] = f"{WEB}/visit/threadmain/{s['id']}"
         return
-    if not (s.get("enlace") or "").startswith(("http", "file:")):
+    if not (s.get("enlace") or "").startswith(("http://", "https://")):
         return
     try:
         d = datos_de_pagina(s["enlace"], s["id"]) or {}
@@ -1626,7 +1734,7 @@ def precio_keepa_ocr(asin: str) -> dict | None:
         from PIL import Image
         img = Image.open(BytesIO(descargar(keepa_grafica(asin) + "&width=1200&height=500", intentos=1)))
     except Exception as ex:  # noqa: BLE001
-        log(f"  Vigilar {asin}: sin gráfica ({ex})")
+        log(f"  Vigilar {asin}: sin gráfica ({sin_urls(ex)})")
         return None
     g = img.convert("L")
     with tempfile.TemporaryDirectory() as tmp:
@@ -1646,6 +1754,33 @@ def precio_keepa_ocr(asin: str) -> dict | None:
     return {"amazon": amazon, "nuevo": nuevo, "titulo": titulo[:120] or None, "grafica": img}
 
 
+def _pr_precio_amazon(asin: str, cfg: dict, ctx: dict) -> dict | None:
+    """Consulta solo PrecioReal para un ASIN de Amazon.es. Devuelve {precio, disponible, titulo} o None."""
+    cfg_pr = cfg.get("precioreal") or {}
+    conf = cfg_pr.get("conector") or {}
+    if cfg_pr.get("activo") is False or conf.get("activo") is False or ctx.get("pr_caido"):
+        return None
+    enlace = f"https://www.amazon.es/dp/{asin}"
+    try:
+        sc = _pr_herramienta(conf, "check_offer_url", {"url": enlace})
+        if sc and not sc.get("_error"):
+            ids = (sc.get("checkedLink") or {}).get("offerIds") or []
+            prod = sc.get("product") if isinstance(sc.get("product"), dict) else {}
+            of = next((x for x in prod.get("offers") or [] if isinstance(x, dict) and x.get("id") in ids), None)
+            if of:
+                precio = of["price"] if isinstance(of.get("price"), (int, float)) and of["price"] > 0 else None
+                agotado = of.get("stock") in ("out_of_stock", "unavailable")
+                if precio is not None or agotado:
+                    return {"precio": precio, "disponible": not agotado,
+                            "titulo": str(prod.get("name") or "")[:120] or None}
+    except _FalloPR as ex:
+        ctx["pr_caido"] = True
+        log(f"  Vigilar {asin}: PrecioReal no responde ({sin_urls(ex)})")
+    except Exception as ex:  # noqa: BLE001
+        log(f"  Vigilar {asin}: PrecioReal error ({sin_urls(ex)})")
+    return None
+
+
 def vigilar_precios(cfg: dict, estado: dict, silencioso: bool):
     """Avisa cuando baja el precio de los productos de vigilar.txt respecto al que tenían al añadirlos."""
     productos = productos_vigilados(estado)
@@ -1656,34 +1791,54 @@ def vigilar_precios(cfg: dict, estado: dict, silencioso: bool):
     cada = (cfg.get("vigilar") or {}).get("cada_min", 30) * 60
     ahora = time.time()
     tag = ((cfg.get("afiliados") or {}).get("amazon_tag") or "").strip()
+    ctx_pr: dict = {}
     for p in productos:
         asin = p["asin"]
         d = datos.setdefault(asin, {})
         if ahora - d.get("comprobado", 0) < cada:
             continue
-        r = precio_keepa_ocr(asin)
+        pr = _pr_precio_amazon(asin, cfg, ctx_pr)
         d["comprobado"] = ahora
-        if not r:
+        img_ocr = None
+        if pr is not None and pr.get("disponible") is False:
+            log(f"  Vigilar {asin}: no disponible en Amazon (PrecioReal)")
             continue
-        nombre = p["nombre"] or d.get("nombre") or r["titulo"] or asin
+        if pr is not None and pr.get("precio") and pr["precio"] > 0:
+            actual = float(pr["precio"])
+            quien = "🟠 Amazon (PrecioReal)"
+            titulo_nuevo = pr.get("titulo")
+        else:
+            r = precio_keepa_ocr(asin)
+            if not r:
+                continue
+            validos = [x for x in (r["amazon"], r["nuevo"]) if x and x > 0]
+            if not validos:
+                continue
+            actual = min(validos)
+            quien = "🟠 vendido por Amazon" if r["amazon"] and actual == r["amazon"] else "🏪 otro vendedor (nuevo)"
+            titulo_nuevo = r["titulo"]
+            img_ocr = r.get("grafica")
+        nombre = p["nombre"] or d.get("nombre") or titulo_nuevo or asin
         d["nombre"] = nombre
-        validos = [x for x in (r["amazon"], r["nuevo"]) if x and x > 0]
-        if not validos:
-            continue
-        actual = min(validos)
-        quien = "🟠 vendido por Amazon" if r["amazon"] and actual == r["amazon"] else "🏪 otro vendedor (nuevo)"
         enlace = f"https://www.amazon.es/dp/{asin}" + (f"?tag={urllib.parse.quote(tag)}" if tag else "")
         btns = [[{"text": "🛒 Amazon", "url": enlace}],
                 [{"text": "📈 Keepa", "url": keepa_enlace(asin)},
                  {"text": "📊 PrecioReal", "url": f"{PRECIOREAL}/oferta/amazon_{asin.lower()}"}]]
-        from io import BytesIO
-        buf = BytesIO()
-        r["grafica"].save(buf, "PNG")
+
+        def foto_vigilar():
+            if img_ocr is not None:
+                from io import BytesIO
+                buf = BytesIO()
+                img_ocr.save(buf, "PNG")
+                return [buf.getvalue()]
+            g = keepa_grafica_bytes(asin)
+            return [g] if g else None
+
         if "referencia" not in d:          # primera vez: se apunta el precio de ahora
             d["referencia"] = actual
             d["minimo"] = actual
             telegram(f"👀 <b>Vigilando precio</b>\n<b>{e(nombre)}</b>\n💶 <b>{formatear_precio(actual)}</b> ({quien})\n"
-                     f"Te aviso si baja de este precio.", silencioso, foto=[buf.getvalue()], botones=btns)
+                     f"Te aviso si baja de este precio.", silencioso, foto=foto_vigilar(), botones=btns)
             log(f"  Vigilar {asin}: referencia {actual}")
             guardar_json(RUTA_ESTADO, estado)
             continue
@@ -1699,7 +1854,7 @@ def vigilar_precios(cfg: dict, estado: dict, silencioso: bool):
             pct = round((1 - actual / d["referencia"]) * 100)
             ok = telegram(f"📉 <b>BAJADA DE PRECIO</b>  ·  −{pct}%\n<b>{e(nombre)}</b>\n"
                           f"💶 <b>{formatear_precio(actual)}</b> <s>{formatear_precio(d['referencia'])}</s>\n{quien}",
-                          silencioso, foto=[buf.getvalue()], botones=btns)
+                          silencioso, foto=foto_vigilar(), botones=btns)
             if ok or not os.environ.get("TELEGRAM_TOKEN"):
                 d["referencia"] = actual   # la próxima vez avisa solo si baja todavía más
                 guardar_json(RUTA_ESTADO, estado)   # 7-dic: si el job se corta, no se repite
@@ -1763,7 +1918,7 @@ def afiliar_amazon(url: str | None, tag: str) -> str | None:
     Ficha de producto → https://www.amazon.es/dp/ASIN?tag=…; otra página de Amazon España (ofertas, búsquedas,
     Luna…) conserva su dirección con la etiqueta cambiada. Amazon de otro país: limpio, sin etiqueta."""
     tag = (tag or "").strip()
-    if not url or not tag or not url.startswith("http"):
+    if not url or not tag or not url.startswith(("http://", "https://")):
         return url
     host = _host(url)
     if not _RE_HOST_AMAZON.match(host):
@@ -1785,6 +1940,8 @@ def afiliar_amazon(url: str | None, tag: str) -> str | None:
 def _resolver_acortador(url: str, saltos: int = 4) -> str | None:
     """amzn.to / amzn.eu / a.co → la dirección larga de Amazon. Solo mira las redirecciones (no abre páginas)."""
     for _ in range(saltos):
+        if not _url_publica(url):
+            return None
         req = urllib.request.Request(url, headers={"User-Agent": UA}, method="GET")
         try:
             with _abridor_sin_redireccion.open(req, timeout=15):
@@ -1793,7 +1950,10 @@ def _resolver_acortador(url: str, saltos: int = 4) -> str | None:
             loc = ex.headers.get("Location") if ex.code in (301, 302, 303, 307, 308) else None
             if not loc:
                 return None
-            url = urllib.parse.urljoin(url, loc)
+            siguiente = urllib.parse.urljoin(url, loc)
+            if not _url_publica(siguiente):
+                return None
+            url = siguiente
             if _RE_HOST_AMAZON.match(_host(url)):
                 return url
         except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError):
@@ -1806,7 +1966,7 @@ def asegurar_afiliado(s: dict, cfg: dict):
     Nunca lanza excepciones."""
     tag = ((cfg.get("afiliados") or {}).get("amazon_tag") or "").strip()
     d = s.get("destino") or ""
-    if not tag or not d.startswith("http"):
+    if not tag or not d.startswith(("http://", "https://")):
         return
     try:
         if _RE_ACORTADOR_AMAZON.match(d):
@@ -1849,7 +2009,7 @@ def no_es_oferta(o: dict, cfg: dict | None = None) -> bool:
 
 
 GRUPO_GAMING = "consolas-y-videojuegos"
-RE_PLATAFORMA = re.compile(r"(?<![a-z0-9])(ps5|ps4|playstation|nintendo|switch 2|switch oled|para switch|xbox|"
+RE_PLATAFORMA = re.compile(r"(?<![a-z0-9])(ps5|ps4|playstation|nintendo|switch 2(?![.,]5\s?g)|switch oled|para switch|xbox|"
                            r"steam|epic games|gog|prime gaming|para pc|ubisoft connect|ea app|battle\.net|videojuegos?|juego para|juego de (ps|switch|xbox|nintendo))(?![a-z0-9])")
 RE_GRATIS = re.compile(r"(?<![a-z0-9])(gratis|gratuito|gratuita|free to keep|free)(?![a-z0-9])")
 RE_ENVIO_GRATIS = re.compile(r"(envio|envios|gastos de envio|devolucion)\s+(gratis|gratuito)")
@@ -2057,14 +2217,14 @@ def _tg_simple(metodo: str, datos: dict) -> tuple[bool, str]:
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             resp = json.load(r)
-            return bool(resp.get("ok")), resp.get("description", "")
+            return bool(resp.get("ok")), sin_urls(resp.get("description", ""))
     except urllib.error.HTTPError as ex:
         try:
-            return False, json.loads(ex.read().decode("utf-8", "replace")).get("description", str(ex.code))
+            return False, sin_urls(json.loads(ex.read().decode("utf-8", "replace")).get("description", str(ex.code)))
         except ValueError:
             return False, str(ex.code)
     except Exception as ex:  # noqa: BLE001
-        return False, f"sin respuesta ({ex})"
+        return False, f"sin respuesta ({sin_urls(ex)})"
 
 
 def _ya_llego(datos: dict, foto: bool) -> bool:
@@ -2126,11 +2286,11 @@ def _manda(metodo: str, datos: dict, cuerpo: bytes, cabeceras: dict, espera: int
                     pausa = 10
                 time.sleep(pausa + 1)
                 continue
-            return False, f"{ex.code}: {texto[:300]}", {}
+            return False, f"{ex.code}: {sin_urls(texto[:300])}", {}
         except urllib.error.URLError as ex:     # no se llegó a enviar (DNS, conexión rechazada...)
-            err = str(ex)
+            err = sin_urls(ex)
         except Exception as ex:  # noqa: BLE001  # se envió, pero sin respuesta: puede que haya llegado
-            err = f"sin respuesta de Telegram ({ex.__class__.__name__}: {ex})"
+            err = f"sin respuesta de Telegram ({ex.__class__.__name__}: {sin_urls(ex)})"
             if es_envio and _ya_llego(datos, foto):
                 return True, "", {"ok": True, "result": {"message_id": ULTIMO_ENVIO["message_id"]}}
         time.sleep(5)
@@ -2186,7 +2346,7 @@ def _bajar_foto(url: str) -> bytes | None:
 
 
 def _telegram_subir_foto(datos: dict, imagen: bytes) -> tuple[bool, str]:
-    limite = "----radar" + str(int(time.time() * 1000))
+    limite = "----radar" + os.urandom(12).hex()
     ext = "jpg" if _tipo_imagen(imagen) == "jpeg" else "png"
     partes = []
     for k, v in datos.items():
@@ -2224,24 +2384,24 @@ def telegram(texto: str, silencioso: bool = False, foto: str | bytes | list | No
             continue
         if isinstance(f, bytes):
             ok, err = _telegram_subir_foto({**base, "caption": texto}, f)
-        elif f.startswith("http"):
+        elif f.startswith(("http://", "https://")):
             bajada = _bajar_foto(f)
             ok, err = _telegram_subir_foto({**base, "caption": texto}, bajada) if bajada else (False, "")
             if not ok:
                 if bajada:
-                    log(f"  No se pudo subir la foto ({err[:120]}); pruebo con el enlace")
+                    log(f"  No se pudo subir la foto ({sin_urls(err)[:120]}); pruebo con el enlace")
                 ok, err = _telegram_llamar("sendPhoto", {**base, "photo": f, "caption": texto})
         else:
             continue
         if ok:
             return True
-        log(f"  No se pudo mandar con foto ({err[:120]}); pruebo la siguiente opción")
+        log(f"  No se pudo mandar con foto ({sin_urls(err)[:120]}); pruebo la siguiente opción")
     datos_texto = {**base, "text": texto}
     if sin_vista_previa:
         datos_texto["link_preview_options"] = {"is_disabled": True}
     ok, err = _telegram_llamar("sendMessage", datos_texto)
     if not ok:
-        log(f"  Telegram: {err}")
+        log(f"  Telegram: {sin_urls(err)}")
     return ok
 
 
@@ -2315,10 +2475,10 @@ MOSTRAR_BOTON_FUENTE = False
 
 def botones(o: dict) -> list:
     fila = []
-    if MOSTRAR_BOTON_FUENTE and (o.get("enlace") or "").startswith("http"):
+    if MOSTRAR_BOTON_FUENTE and (o.get("enlace") or "").startswith(("http://", "https://")):
         fuente = o.get("fuente") or "Chollometro"
         fila.append({"text": ("🔥 " if fuente == "Chollometro" else "📰 ") + fuente, "url": o["enlace"]})
-    if (o.get("destino") or "").startswith("http") and (MOSTRAR_BOTON_FUENTE or not _es_de_la_fuente(o["destino"])):
+    if (o.get("destino") or "").startswith(("http://", "https://")) and (MOSTRAR_BOTON_FUENTE or not _es_de_la_fuente(o["destino"])):
         fila.append({"text": f"🛒 {o.get('tienda') or 'Tienda'}"[:30], "url": o["destino"]})
     filas = [fila] if fila else []
     comparadores = []
@@ -2371,6 +2531,10 @@ IA_PROVEEDORES_DEFECTO = [
      "modelo": "openai/gpt-oss-20b", "timeout": 30, "max_tokens": 1200, "parametros": {"reasoning_effort": "low"}},
     {"nombre": "groq-120b", "url": "https://api.groq.com/openai/v1", "key_env": "GROQ_API_KEY",
      "modelo": "openai/gpt-oss-120b", "timeout": 30, "max_tokens": 1200, "parametros": {"reasoning_effort": "low"}},
+    {"nombre": "gemini-3.5-flash-lite", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+     "key_env": "GEMINI_API_KEY", "modelo": "gemini-3.5-flash-lite", "timeout": 45, "max_tokens": 4000},
+    {"nombre": "gemini-3.1-flash-lite", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
+     "key_env": "GEMINI_API_KEY", "modelo": "gemini-3.1-flash-lite", "timeout": 45, "max_tokens": 4000},
     {"nombre": "openrouter", "url": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",
      "modelo": "openrouter/free", "timeout": 45, "max_tokens": 2000},
 ]
@@ -2476,7 +2640,12 @@ def _ia_pedir(p: dict, contenido: str) -> dict:
     t0 = time.time()
     try:
         with urllib.request.urlopen(req, timeout=p.get("timeout", 30)) as r:
-            resp = json.load(r)
+            crudo = r.read(MAX_IA_BYTES + 1)
+            if len(crudo) > MAX_IA_BYTES:
+                raise _FalloIA("respuesta demasiado grande")
+            resp = json.loads(crudo)
+    except _FalloIA:
+        raise
     except urllib.error.HTTPError as ex:
         if ex.code in (401, 403):
             raise _FalloIA(f"clave rechazada ({ex.code})")
@@ -2750,7 +2919,7 @@ def enviar_comprobacion(o: dict, cfg: dict, cats_por_id: dict, id_aviso: int | N
     """Después del aviso: manda debajo el botón de la página del chollo, los datos de PrecioReal y la revisión
     con IA que no hayan ido ya en el aviso (aviso = su texto). Lo apuntado para editar el aviso no se toca."""
     conf = cfg.get("comprobar") or {}
-    if not conf.get("activo", True) or not (o.get("enlace") or "").startswith("http") or \
+    if not conf.get("activo", True) or not (o.get("enlace") or "").startswith(("http://", "https://")) or \
             not os.environ.get("TELEGRAM_TOKEN"):
         return False
     revision = ""
@@ -2881,7 +3050,7 @@ def leer_fuentes_extra(cfg, cats, excluir_global, avisados: dict, recientes: lis
         try:
             items = list(leer_rss(descargar(f["url"])))
         except Exception as ex:  # noqa: BLE001
-            log(f"Fuente {nombre}: ERROR {ex}")
+            log(f"Fuente {nombre}: ERROR {sin_urls(ex)}")
             continue
         filtro = re.compile(f["solo_si_titulo"], re.I) if f.get("solo_si_titulo") else None
         minimo = f.get("descuento_minimo", 20)
@@ -2936,7 +3105,7 @@ def ya_avisado_mismo_asin(s: dict, destacadas: dict, ahora: float) -> str | None
 
 def destino_desde_pagina(o: dict):
     """En fuentes externas, busca en su página el enlace a la tienda (para el botón y Keepa)."""
-    if o.get("destino") or not (o.get("enlace") or "").startswith("http"):
+    if o.get("destino") or not (o.get("enlace") or "").startswith(("http://", "https://")):
         return
     try:
         texto = descargar(o["enlace"], intentos=0).decode("utf-8", "replace")
@@ -2992,8 +3161,9 @@ def estimar_fechas(ofertas: dict):
             o["fecha_estimada"] = True
 
 
-def descubrir(cfg) -> tuple[dict, int, int, int]:
-    """Lee feeds y listados. Devuelve {id: oferta}, fuentes, fallos y fallos del RSS."""
+def descubrir(cfg, estado: dict | None = None) -> tuple[dict, int, int, int]:
+    """Lee feeds y listados (más 4 búsquedas rotativas de paginas_busqueda).
+    Devuelve {id: oferta}, fuentes, fallos y fallos del RSS."""
     ofertas: dict[str, dict] = {}
     fuentes = fallos = fallos_rss = 0
     for url in cfg.get("feeds_rss", []):
@@ -3003,12 +3173,23 @@ def descubrir(cfg) -> tuple[dict, int, int, int]:
             for o in leer_rss(descargar(url)):
                 ofertas.setdefault(o["id"], o)
                 n += 1
-            log(f"RSS {url}: {n} entradas")
+            log(f"RSS {sin_urls(url)}: {n} entradas")
         except Exception as ex:  # noqa: BLE001
             fallos += 1
             fallos_rss += 1
-            log(f"RSS {url}: ERROR {ex}")
-    for url in cfg.get("paginas_listado", []):
+            log(f"RSS {sin_urls(url)}: ERROR {sin_urls(ex)}")
+    paginas = list(cfg.get("paginas_listado", []))
+    busquedas = list(cfg.get("paginas_busqueda") or [])
+    if busquedas:
+        n_busq = min(4, len(busquedas))
+        if isinstance(estado, dict):
+            idx = int(estado.get("ronda_busqueda", 0) or 0) % len(busquedas)
+            seleccion = [busquedas[(idx + i) % len(busquedas)] for i in range(n_busq)]
+            estado["ronda_busqueda"] = (idx + n_busq) % len(busquedas)
+        else:
+            seleccion = busquedas[:n_busq]
+        paginas.extend(seleccion)
+    for url in paginas:
         fuentes += 1
         try:
             hilos = hilos_en_html(descargar(url).decode("utf-8", "replace"))
@@ -3029,7 +3210,7 @@ def descubrir(cfg) -> tuple[dict, int, int, int]:
                     ofertas[hid] = {"cats_rss": [], "descripcion": "", "fecha": None, "guid": "", **h}
         except Exception as ex:  # noqa: BLE001
             fallos += 1
-            log(f"Listado {url}: ERROR {ex}")
+            log(f"Listado {sin_urls(url)}: ERROR {sin_urls(ex)}")
     estimar_fechas(ofertas)
     for o in ofertas.values():
         if o.get("precio") is None:
@@ -3110,7 +3291,7 @@ def radar_eurtb(cfg, estado, cats, excluir_global, silencioso, destacadas, avisa
     try:
         filas = leer_storagediskprices(descargar(conf["url"]).decode("utf-8", "replace"))
     except Exception as ex:  # noqa: BLE001
-        log(f"Radar €/TB: no se pudo leer ({ex})")
+        log(f"Radar €/TB: no se pudo leer ({sin_urls(ex)})")
         return 0
     hoy = str(int(ahora // 86400))
     precio_min = float(conf.get("precio_minimo", 15))
@@ -3202,17 +3383,22 @@ def keepa_rss(cfg, estado, silencioso, destacadas, avisados, cats_por_id) -> int
     try:
         items = list(leer_rss(descargar(url)))
     except Exception as ex:  # noqa: BLE001
-        log(f"Keepa RSS: no se pudo leer ({ex})")
+        log(f"Keepa RSS: no se pudo leer ({sin_urls(ex)})")
         return 0
+
+    def _clave(it):
+        raw = it["guid"] or it["enlace"] or it["titulo"]
+        return raw, "h:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:20]
+
     vistos = set(st["vistos"])
-    nuevos = [it for it in items if (it["guid"] or it["enlace"] or it["titulo"]) not in vistos]
+    nuevos = [(it, h) for it in items for raw, h in (_clave(it),) if raw not in vistos and h not in vistos]
     if not st.get("iniciado"):
-        st["vistos"] = (st["vistos"] + [it["guid"] or it["enlace"] or it["titulo"] for it in nuevos])[-300:]
+        st["vistos"] = (st["vistos"] + [h for _, h in nuevos])[-300:]
         st["iniciado"] = True
         log(f"Keepa RSS: primera lectura, {len(items)} entradas guardadas sin avisar")
         return 0
     enviados = 0
-    for it in nuevos[:5]:
+    for it, h in nuevos[:5]:
         desc = html.unescape(it.get("descripcion") or "")
         texto = f"{it['titulo']} {quitar_html(desc)}"
         asin = extraer_asin(it["enlace"]) or extraer_asin(desc)
@@ -3234,7 +3420,7 @@ def keepa_rss(cfg, estado, silencioso, destacadas, avisados, cats_por_id) -> int
         if telegram(cuerpo, silencioso, foto=[keepa_grafica_bytes(asin)] if asin else None, botones=botones(s)):
             enviados += 1
             # 7-dic: se marca como visto solo cuando ha llegado (los que no caben en esta ronda, en la siguiente)
-            st["vistos"] = (st["vistos"] + [it["guid"] or it["enlace"] or it["titulo"]])[-300:]
+            st["vistos"] = (st["vistos"] + [h])[-300:]
             guardar_json(RUTA_ESTADO, estado)   # si el job se corta, no se repite
             time.sleep(3)
     log(f"Keepa RSS: {len(items)} entradas, {len(nuevos)} nuevas, {enviados} avisos")
@@ -3245,8 +3431,8 @@ def keepa_rss(cfg, estado, silencioso, destacadas, avisados, cats_por_id) -> int
 # Avisos que caducan: se marcan como «❌ Ya no está disponible»
 # --------------------------------------------------------------------------
 def apuntar_mensaje(estado: dict, s: dict, texto: str, botones_: list):
-    """Guarda lo justo para poder editar luego el aviso (no se guarda el chat: el estado es público)."""
-    if not ULTIMO_ENVIO.get("message_id") or not (s.get("enlace") or "").startswith("http"):
+    """Guarda lo justo para poder editar luego el aviso."""
+    if not ULTIMO_ENVIO.get("message_id") or not (s.get("enlace") or "").startswith(("http://", "https://")):
         return
     estado.setdefault("mensajes", {})[s["id"]] = {
         "m": ULTIMO_ENVIO["message_id"], "f": ULTIMO_ENVIO.get("foto", False), "t": texto, "b": botones_,
@@ -3261,7 +3447,7 @@ def marcar_agotadas(estado: dict, ofertas: dict, cfg: dict) -> int:
         if ahora - m.get("ts", 0) > 72 * 3600:
             msgs.pop(hid)
             continue
-        agotada = bool((ofertas.get(hid) or {}).get("caducada"))
+        agotada = bool(m.get("agotada") or (ofertas.get(hid) or {}).get("caducada"))
         if not agotada and revisadas < 6 and ahora - m.get("chk", 0) > 2 * 3600:
             revisadas += 1
             m["chk"] = ahora
@@ -3274,6 +3460,8 @@ def marcar_agotadas(estado: dict, ofertas: dict, cfg: dict) -> int:
                 agotada = ex.code in (404, 410)
             except Exception:  # noqa: BLE001
                 pass
+        if agotada:
+            m["agotada"] = True
         if not agotada or not chat:
             continue
         lineas = ["❌ <b>YA NO ESTÁ DISPONIBLE</b>"] + m["t"].split("\n")
@@ -3283,11 +3471,15 @@ def marcar_agotadas(estado: dict, ofertas: dict, cfg: dict) -> int:
                  "reply_markup": {"inline_keyboard": m.get("b") or []}}
         datos["caption" if m.get("f") else "text"] = "\n".join(lineas)
         ok, err, _ = telegram_api("editMessageCaption" if m.get("f") else "editMessageText", datos)
+        err_l = (err or "").lower()
         if ok:
             editadas += 1
+            msgs.pop(hid)
+        elif any(p in err_l for p in ("not found", "not modified", "can't be edited")):
+            log(f"  No se pudo marcar {hid} como agotada ({sin_urls(err)[:100]})")
+            msgs.pop(hid)
         else:
-            log(f"  No se pudo marcar {hid} como agotada ({err[:100]})")
-        msgs.pop(hid)
+            log(f"  No se pudo marcar {hid} como agotada ({sin_urls(err)[:100]}); se reintentará")
     if editadas:
         log(f"Avisos marcados como agotados: {editadas}")
     return editadas
@@ -3337,7 +3529,7 @@ def atender_comandos(estado: dict, cfg: dict | None = None) -> int:
         datos["offset"] = estado["tg_offset"] + 1
     ok, err, resp = telegram_api("getUpdates", datos)
     if not ok:
-        log(f"Comandos: no se pudieron leer ({err[:120]})")
+        log(f"Comandos: no se pudieron leer ({sin_urls(err)[:120]})")
         return 0
     atendidos = 0
     for upd in resp.get("result", []):
@@ -3732,11 +3924,15 @@ def recoger_publicacion(msg: dict, editado: bool, estado: dict, cfg: dict) -> bo
                      botones=[[{"text": "👉 Abrir la publicación", "url": f"https://t.me/{grupo}/{reg['n']}"}]],
                      sin_vista_previa=True)
         return True
-    if str(chat.get("id")) != str(os.environ.get("TELEGRAM_CHAT_ID")) or editado \
-            or (msg.get("from") or {}).get("is_bot"):
+    grupo_bot = os.environ.get("TELEGRAM_CHAT_ID")
+    anonimo = bool(grupo_bot) and str((msg.get("sender_chat") or {}).get("id")) == str(grupo_bot)
+    if str(chat.get("id")) != str(grupo_bot) or editado \
+            or ((msg.get("from") or {}).get("is_bot") and not anonimo):
         return False
     hilo = msg.get("message_thread_id") if msg.get("is_topic_message") else None
     if msg.get("forward_origin") or msg.get("forward_date"):            # 1. reenviada al grupo del bot
+        if not (anonimo or (msg.get("from") or {}).get("id") in _autores_pub()):
+            return True
         reg, motivo = _registro_publicacion(msg)
         if not reg:
             log(f"Publicaciones: reenviada, pero {motivo}")
@@ -3751,6 +3947,8 @@ def recoger_publicacion(msg: dict, editado: bool, estado: dict, cfg: dict) -> bo
     texto = msg.get("text") or ""
     m = re.search(rf"(?:https?://)?t\.me/{re.escape(grupo)}/(?:\d+/)?(\d+)", texto, re.I)
     if m and (not texto.startswith("/") or texto.lower().startswith("/vigilar")):     # 2. enlace pegado
+        if not (anonimo or (msg.get("from") or {}).get("id") in _autores_pub()):
+            return True
         n = int(m.group(1))
         post, err = leer_publicacion(grupo, n)
         if not post:
@@ -3834,7 +4032,7 @@ def apuntar_semana(estado: dict, s: dict):
     estado.setdefault("semana", []).append({
         "ts": time.time(), "t": (s.get("titulo") or "")[:90], "c": s.get("categorias", []), "g": s.get("grados"),
         "p": s.get("precio"),
-        "d": s.get("destino") if (s.get("destino") or "").startswith("http")
+        "d": s.get("destino") if (s.get("destino") or "").startswith(("http://", "https://"))
         and (MOSTRAR_BOTON_FUENTE or not _es_de_la_fuente(s["destino"])) else None,
         "e": euros_por_tb(s), "ti": s.get("tienda")})
     estado["semana"] = [x for x in estado["semana"] if time.time() - x["ts"] < 8 * 86400]
@@ -3850,7 +4048,6 @@ def resumen_semanal(cfg: dict, estado: dict, cats_por_id: dict) -> bool:
             or estado.get("resumen_enviado") == semana:
         return False
     avisos = [x for x in estado.get("semana", []) if time.time() - x["ts"] < 7 * 86400]
-    estado["resumen_enviado"] = semana
     if not avisos:
         return False
     def enlace(x):
@@ -3875,7 +4072,9 @@ def resumen_semanal(cfg: dict, estado: dict, cats_por_id: dict) -> bool:
     if os.environ.get("TELEGRAM_THREAD_ID"):
         datos["message_thread_id"] = int(os.environ["TELEGRAM_THREAD_ID"])
     ok, err, _ = telegram_api("sendMessage", datos)
-    log(f"Resumen semanal: {'enviado' if ok else 'ERROR ' + err[:100]}")
+    if ok:
+        estado["resumen_enviado"] = semana
+    log(f"Resumen semanal: {'enviado' if ok else 'ERROR ' + sin_urls(err)[:100]}")
     return ok
 
 
@@ -3906,7 +4105,7 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
     web = cargar_json(RUTA_OFERTAS, {})
     destacadas = {o["id"]: o for o in web.get("destacadas", [])}
 
-    ofertas, fuentes, fallos, fallos_rss = descubrir(cfg)
+    ofertas, fuentes, fallos, fallos_rss = descubrir(cfg, estado)
     if fuentes and fallos == fuentes and not diagnostico:
         log("No se ha podido leer ninguna fuente.")
         # 7-dic: aunque Chollometro falle, se avisa si dura y se hace lo que no depende de él
@@ -3915,14 +4114,19 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
             telegram("⚠️ <b>Radar de chollos</b>: llevo un rato sin poder leer ninguna página de Chollometro. "
                      "Puede que estén bloqueando el acceso. Lanza el modo «diagnostico» en GitHub → Actions.")
             salud["aviso_salud"] = ahora
-        for nombre_extra, tarea in (("Comandos", lambda: atender_comandos(estado)),
-                                    ("Vigilancia de precios", lambda: vigilar_precios(cfg, estado, en_silencio(cfg))),
-                                    ("Resumen semanal", lambda: resumen_semanal(cfg, estado, cats_por_id))):
+        silencioso_fallo = en_silencio(cfg)
+        for nombre_extra, tarea in (
+            ("Keepa RSS", lambda: keepa_rss(cfg, estado, silencioso_fallo, destacadas, avisados, cats_por_id)),
+            ("Comandos", lambda: atender_comandos(estado, cfg)),
+            ("Vigilancia de precios", lambda: vigilar_precios(cfg, estado, silencioso_fallo)),
+            ("Publicaciones", lambda: vigilar_publicaciones(cfg, estado)),
+            ("Resumen semanal", lambda: resumen_semanal(cfg, estado, cats_por_id)),
+        ):
             try:
                 tarea()
                 guardar_json(RUTA_ESTADO, estado)
             except Exception as ex:  # noqa: BLE001
-                log(f"{nombre_extra}: error {ex}")
+                log(f"{nombre_extra}: error {sin_urls(ex)}")
         guardar_json(RUTA_ESTADO, estado)
         return 2
     salud["rondas_sin_listados"] = 0
@@ -3973,10 +4177,10 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
             if ex.code in (404, 410):   # Chollometro la ha borrado
                 s["descartar"] = True
             else:
-                log(f"  {s['id']}: error al abrir la oferta ({ex})")
+                log(f"  {s['id']}: error al abrir la oferta ({sin_urls(ex)})")
             d = None
         except Exception as ex:  # noqa: BLE001
-            log(f"  {s['id']}: error al abrir la oferta ({ex})")
+            log(f"  {s['id']}: error al abrir la oferta ({sin_urls(ex)})")
             d = None
         s["comprobado"] = ahora
         if d and d.get("grados") is not None:
@@ -4026,11 +4230,11 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
                         for nombre, url in (("Keepa", keepa_grafica(asin)),):
                             try:
                                 b = descargar(url, intentos=0)
-                                log(f"  Gráfica {nombre}: {len(b)} bytes · cabecera {b[:8]!r} · {url}")
+                                log(f"  Gráfica {nombre}: {len(b)} bytes · cabecera {b[:8]!r} · {sin_urls(url)}")
                             except Exception as ex:  # noqa: BLE001
-                                log(f"  Gráfica {nombre}: ERROR {ex} · {url}")
+                                log(f"  Gráfica {nombre}: ERROR {sin_urls(ex)} · {sin_urls(url)}")
             except Exception as ex:  # noqa: BLE001
-                log(f"  error: {ex}")
+                log(f"  error: {sin_urls(ex)}")
         # 7-dic: prueba de la IA con la oferta de muestra (solo al log; no manda nada ni guarda)
         provs = ia_proveedores(cfg)
         log(f"\nIA configurada: {', '.join(p['nombre'] for p in provs) or 'ninguna (faltan los secretos)'}")
@@ -4142,7 +4346,7 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
             s["advertencias"] = advertencias(s, cats)
             if s.get("fuente"):
                 destino_desde_pagina(s)
-                if s.get("descartar") or not (s.get("destino") or "").startswith("http"):
+                if s.get("descartar") or not (s.get("destino") or "").startswith(("http://", "https://")):
                     log(f"  {s['id']}: {'ya no está en ' + s['fuente'] if s.get('descartar') else 'sin enlace a la tienda'}"
                         f"; no se avisa")
                     avisados[s["id"]] = ahora
@@ -4250,7 +4454,7 @@ def ronda(cfg, cats, excluir_global, diagnostico=False) -> int:
         try:
             tarea()
         except Exception as ex:  # noqa: BLE001
-            log(f"{nombre_extra}: error {ex}")
+            log(f"{nombre_extra}: error {sin_urls(ex)}")
         guardar_json(RUTA_ESTADO, estado)   # 7-dic: si el job se corta después, no se repite lo mandado
 
     estado["ultima_ronda"] = ahora
@@ -4265,7 +4469,7 @@ def ejemplo_amazon(cfg, cats):
     try:
         ofertas, *_ = descubrir(cfg)
     except Exception as ex:  # noqa: BLE001
-        log(f"No se pudo leer Chollometro para el ejemplo: {ex}")
+        log(f"No se pudo leer Chollometro para el ejemplo: {sin_urls(ex)}")
         return
     amazon = sorted((o for o in ofertas.values() if "amazon" in normalizar(o.get("tienda"))
                      and o.get("grados") is not None and tipo_hilo(o) == "oferta"),

@@ -2,7 +2,7 @@ name: Radar de chollos
 
 on:
   schedule:
-    - cron: "4,14,24,34,44,54 * * * *"   # cada 10 min, lejos de las horas en punto (GitHub va más saturado)
+    - cron: "14,44 * * * *"   # respaldo cada 30 min (cron-job.org lo lanza cada 10 min)
   workflow_dispatch:
     inputs:
       modo:
@@ -17,59 +17,164 @@ on:
           - explorar
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: radar
+  group: ${{ (inputs.modo && inputs.modo != 'ronda') && 'radar-manual' || 'radar' }}
   cancel-in-progress: false
 
 jobs:
-  radar:
+  manual:
+    if: ${{ inputs.modo && inputs.modo != 'ronda' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+          cache: pip
 
       - name: Pillow (para unir foto y gráfica de Keepa)
         run: |
-          python3 -m pip install --quiet --break-system-packages pillow || python3 -m pip install --quiet pillow || echo "Sin Pillow, se mandará solo la gráfica"
+          python3 -m pip install --quiet -r requirements.txt || echo "Sin Pillow, se mandará solo la gráfica"
+
+      - name: OCR (para leer precios de la gráfica de Keepa)
+        if: ${{ hashFiles('vigilar.txt') != '' }}
+        run: |
+          sudo grep -rl "packages.microsoft.com" /etc/apt/sources.list.d/ 2>/dev/null | xargs -r sudo rm -f
+          for i in 1 2 3; do
+            sudo apt-get update -qq > /dev/null 2>&1 || true
+            sudo apt-get install -y -qq tesseract-ocr > /dev/null 2>&1 && break
+            sleep 5
+          done
+          if command -v tesseract > /dev/null; then tesseract --version | head -1
+          else echo "::warning::Sin OCR esta ronda: no se pudo instalar tesseract. El radar sigue sin leer la gráfica de Keepa."; fi
+
+      - name: Buscar chollos
+        timeout-minutes: 7
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_THREAD_ID: ${{ secrets.TELEGRAM_THREAD_ID }}
+          KEEPA_API_KEY: ${{ secrets.KEEPA_API_KEY }}
+          KEEPA_RSS: ${{ secrets.KEEPA_RSS }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          SUPER_IA_URL: ${{ secrets.SUPER_IA_URL }}
+          SUPER_IA_KEY: ${{ secrets.SUPER_IA_KEY }}
+          MODO: ${{ inputs.modo }}
+        run: |
+          case "$MODO" in
+            prueba)      python3 radar.py --prueba ;;
+            diagnostico) python3 radar.py --diagnostico ;;
+            palabras)    python3 radar.py --palabras ;;
+            explorar)    python3 radar.py --explorar ;;
+            *)           echo "::error::Modo manual no reconocido: $MODO"; exit 1 ;;
+          esac
+
+  ronda:
+    if: ${{ !inputs.modo || inputs.modo == 'ronda' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Pillow (para unir foto y gráfica de Keepa)
+        run: |
+          python3 -m pip install --quiet -r requirements.txt || echo "Sin Pillow, se mandará solo la gráfica"
 
       - name: OCR (para leer precios de la gráfica de Keepa)
         if: ${{ hashFiles('vigilar.txt') != '' }}
         run: |
           # 10-dic: a veces el espejo de Ubuntu no tiene el paquete y la ronda entera se perdía.
           # Ahora se reintenta y, si no hay manera, la ronda sigue sin OCR (el radar ya lo aguanta).
+          sudo grep -rl "packages.microsoft.com" /etc/apt/sources.list.d/ 2>/dev/null | xargs -r sudo rm -f
           for i in 1 2 3; do
-            sudo apt-get install -y -qq tesseract-ocr > /dev/null 2>&1 && break
             sudo apt-get update -qq > /dev/null 2>&1 || true
+            sudo apt-get install -y -qq tesseract-ocr > /dev/null 2>&1 && break
             sleep 5
           done
           if command -v tesseract > /dev/null; then tesseract --version | head -1
           else echo "::warning::Sin OCR esta ronda: no se pudo instalar tesseract. El radar sigue sin leer la gráfica de Keepa."; fi
 
-      - name: Recuperar estado anterior (rama gh-pages)
+      - name: Recuperar estado anterior (ramas gh-pages y estado)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Si GitHub falla al dar el estado, se para la ronda: empezar de cero repetiría avisos y mensajes.
+          set -euo pipefail
           mkdir -p datos
-          rc=1
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git_auth() {
+            git -c http.https://github.com/.extraheader= \
+                -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" "$@"
+          }
+
+          # 1) gh-pages -> datos/ofertas.json (deduplicación por ASIN y destacadas)
+          rc_pages=1
           for i in 1 2 3; do
-            rc=0; git ls-remote --exit-code --heads origin gh-pages > /dev/null 2>&1 || rc=$?
-            if [ "$rc" = 0 ] || [ "$rc" = 2 ]; then break; fi
+            rc_pages=0
+            git_auth ls-remote --exit-code --heads origin gh-pages > /dev/null 2>&1 || rc_pages=$?
+            if [ "$rc_pages" = 0 ] || [ "$rc_pages" = 2 ]; then break; fi
             sleep 5
           done
-          if [ "$rc" = 2 ]; then
+          ghpages_sha=""
+          if [ "$rc_pages" = 2 ]; then
             echo "Primera vez: todavía no hay rama gh-pages."
-          elif [ "$rc" != 0 ]; then
-            echo "::error::No se puede consultar la rama gh-pages; no sigo para no perder el estado."; exit 1
+          elif [ "$rc_pages" != 0 ]; then
+            echo "::error::No se puede consultar la rama gh-pages; no sigo para no perder ofertas."; exit 1
           else
             ok=0
             for i in 1 2 3; do
-              if git fetch -q --depth=1 origin gh-pages; then ok=1; break; fi
+              if git_auth fetch -q --depth=1 origin gh-pages; then ok=1; break; fi
               sleep 5
             done
-            if [ "$ok" != 1 ]; then echo "::error::No se pudo descargar el estado; no sigo."; exit 1; fi
-            git show FETCH_HEAD:estado.json  > datos/estado.json  2>/dev/null || rm -f datos/estado.json
-            git show FETCH_HEAD:ofertas.json > datos/ofertas.json 2>/dev/null || rm -f datos/ofertas.json
+            if [ "$ok" != 1 ]; then echo "::error::No se pudo descargar gh-pages; no sigo."; exit 1; fi
+            ghpages_sha=$(git rev-parse FETCH_HEAD)
+            git show "${ghpages_sha}:ofertas.json" > datos/ofertas.json 2>/dev/null || rm -f datos/ofertas.json
+          fi
+
+          # 2) estado -> datos/estado.json (con migración única desde gh-pages:estado.json si aún no existe)
+          rc_estado=1
+          for i in 1 2 3; do
+            rc_estado=0
+            git_auth ls-remote --exit-code --heads origin estado > /dev/null 2>&1 || rc_estado=$?
+            if [ "$rc_estado" = 0 ] || [ "$rc_estado" = 2 ]; then break; fi
+            sleep 5
+          done
+          if [ "$rc_estado" = 2 ]; then
+            if [ -n "$ghpages_sha" ]; then
+              echo "Migración única: leyendo estado.json desde gh-pages."
+              git show "${ghpages_sha}:estado.json" > datos/estado.json 2>/dev/null || rm -f datos/estado.json
+            else
+              echo "Primera vez: todavía no hay rama estado ni gh-pages."
+            fi
+          elif [ "$rc_estado" != 0 ]; then
+            echo "::error::No se puede consultar la rama estado; no sigo para no perder el estado."; exit 1
+          else
+            ok=0
+            for i in 1 2 3; do
+              if git_auth fetch -q --depth=1 origin estado; then ok=1; break; fi
+              sleep 5
+            done
+            if [ "$ok" != 1 ]; then echo "::error::No se pudo descargar la rama estado; no sigo."; exit 1; fi
+            git show FETCH_HEAD:estado.json > datos/estado.json 2>/dev/null || rm -f datos/estado.json
           fi
 
       - name: Buscar chollos
@@ -81,41 +186,74 @@ jobs:
           KEEPA_API_KEY: ${{ secrets.KEEPA_API_KEY }}
           KEEPA_RSS: ${{ secrets.KEEPA_RSS }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           SUPER_IA_URL: ${{ secrets.SUPER_IA_URL }}
           SUPER_IA_KEY: ${{ secrets.SUPER_IA_KEY }}
-          MODO: ${{ inputs.modo || 'ronda' }}
-        run: |
-          case "$MODO" in
-            prueba)      python3 radar.py --prueba ;;
-            diagnostico) python3 radar.py --diagnostico ;;
-            palabras)    python3 radar.py --palabras ;;
-            explorar)    python3 radar.py --explorar ;;
-            *)           python3 radar.py ;;
-          esac
+        run: python3 radar.py
 
-      - name: Publicar web y estado
+      - name: Publicar estado y web
         # También si el paso anterior falla: así no se repiten los avisos que sí llegaron a enviarse
-        if: ${{ always() && (inputs.modo || 'ronda') == 'ronda' }}
+        if: ${{ always() }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           if [ ! -f datos/estado.json ]; then echo "No hay estado que guardar."; exit 0; fi
+          python3 -c "import json; json.load(open('datos/estado.json', encoding='utf-8'))" || {
+            echo "::error::datos/estado.json no es JSON válido; no subo estado ni web."
+            exit 1
+          }
+
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          REPO_URL="https://github.com/${GITHUB_REPOSITORY}.git"
+          MENSAJE="Ronda $(date -u +%Y-%m-%dT%H:%MZ)"
+          push_auth() {
+            local dir="$1" branch="$2"
+            (
+              cd "$dir"
+              git init -q -b "$branch"
+              git config user.name  "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add -A
+              git commit -qm "$MENSAJE"
+              for i in 1 2 3 4 5; do
+                if git -c http.https://github.com/.extraheader= \
+                       -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${AUTH}" \
+                       push -qf "$REPO_URL" "$branch"; then
+                  exit 0
+                fi
+                echo "push a ${branch} falló (intento $i); reintento"
+                sleep $((i * 5))
+              done
+              exit 1
+            )
+          }
+
+          # 1) PRIMERO guardar datos/estado.json en rama huérfana dedicada `estado`
+          rm -rf _estado
+          mkdir -p _estado
+          cp datos/estado.json _estado/estado.json
+          if ! push_auth _estado estado; then
+            echo "::error::No se pudo guardar el estado en la rama estado; no se toca gh-pages."
+            exit 1
+          fi
+
+          # 2) DESPUÉS publicar web (SIN estado.json) en gh-pages solo si existe datos/ofertas.json
+          if [ ! -f datos/ofertas.json ]; then
+            echo "No hay datos/ofertas.json; se omite gh-pages."
+            exit 0
+          fi
+          python3 -c "import json; json.load(open('datos/ofertas.json', encoding='utf-8'))" || {
+            echo "::error::datos/ofertas.json no es JSON válido; no se toca gh-pages."
+            exit 1
+          }
+          rm -rf _site
           mkdir -p _site
           cp web/* _site/
-          cp datos/estado.json datos/ofertas.json _site/ 2>/dev/null || true
+          cp datos/ofertas.json _site/ofertas.json
           touch _site/.nojekyll
-          cd _site
-          git init -q -b gh-pages
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A
-          git commit -qm "Ronda $(date -u +%Y-%m-%dT%H:%MZ)"
-          # 7-dic: con reintentos (si falla, la ronda siguiente repetiría los avisos ya mandados)
-          for i in 1 2 3 4 5; do
-            git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" gh-pages && exit 0
-            echo "push falló (intento $i); reintento"
-            sleep $((i * 5))
-          done
-          echo "::error::No se pudo guardar el estado en gh-pages"
-          exit 1
+          if ! push_auth _site gh-pages; then
+            echo "::error::No se pudo publicar la web en gh-pages."
+            exit 1
+          fi

@@ -168,10 +168,12 @@ necesita: re:\d{1,2}([.,]\d)?\s*("|”|pulg)
 [🖥️ PC de sobremesa y mini PC]
 ordenador, ordenadores, sobremesa, mini pc, minipc, pc gaming, torre gaming, all in one, mac mini, imac
 lenovo legion tower, legion tower, hp omen 35l, hp omen 45l
+beelink, minisforum, gmktec, geekom, intel n100, intel n150, n100, n150
 # Los portátiles van en su propia categoría (a 500°)
 -portatil, -portatiles, -laptop, -ultrabook, -macbook, -chromebook
 necesita: re:^(ordenador|mini ?pc|pc gaming|sobremesa|torre|all in one|mac mini|imac)
 necesita: ram, ddr4, ddr5, ssd, intel, ryzen, core i3, core i5, core i7, core i9, core ultra, celeron
+necesita: beelink, minisforum, gmktec, geekom, n100, n150
 necesita: snapdragon, rtx, geforce, radeon, windows, apple m1, apple m2, apple m3, apple m4, chip m4
 necesita: re:\bm[1-5]( pro| max| ultra)?\b
 # Accesorios
@@ -253,6 +255,9 @@ airpods, galaxy buds, sony wh, sony wf
 router, wifi mesh, sistema mesh, router mesh, repetidor wifi, switch de red, switch ethernet
 switch gigabit, switch poe
 re:(?<!para )(?<!nintendo )switch(?! 2| oled| lite).{0,40}(\d+\s?puertos|gigabit|2\.5g|10g|poe|rj45)
-# Nada de Nintendo
--nintendo, -switch 2, -switch oled, -switch lite, -joy-con, -joycon, -amiibo
+# Nada de Nintendo (sin bloquear switches de red 2.5G / 2,5G)
+-nintendo, -switch oled, -switch lite, -joy-con, -joycon, -amiibo
+-re:\bswitch\s+2(?![.,]5\s?g)(?![a-z0-9])
 nas, synology, tp-link deco, punto de acceso, plc
+ugreen dxp, terramaster, qnap, asustor, gl.inet, mikrotik, ubiquiti, unifi
+re:\bswitch\s+2[.,]5\s?g\b

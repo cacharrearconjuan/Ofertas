@@ -9,12 +9,15 @@ on:
       - config.json
       - .github/workflows/comprobar-palabras.yml
 
+permissions:
+  contents: read
+
 jobs:
   comprobar:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
       - name: Leer palabras.txt
         run: |
           python3 -c "import json; json.load(open('config.json'))" || { echo "::error::config.json no es un JSON válido"; exit 1; }

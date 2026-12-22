@@ -303,7 +303,7 @@ class TestDetallesIA(unittest.TestCase):
             tiempos.append(timeout)
             raise TimeoutError()
         entorno = {"SUPER_IA_URL": "https://ia.ejemplo/v1", "SUPER_IA_KEY": "k", "GROQ_API_KEY": "g",
-                   "OPENROUTER_API_KEY": ""}
+                   "GEMINI_API_KEY": "", "OPENROUTER_API_KEY": ""}
         with mock.patch.dict(os.environ, entorno), mock.patch.object(radar.urllib.request, "urlopen", urlopen), \
                 mock.patch.object(radar, "log", lambda *a, **k: None):
             radar.ia_revisar({"titulo": "x", "precio": 1.0}, cfg(), CATS, {}, {}, espera_max=30)

@@ -373,7 +373,7 @@ class TestConectorPrecioReal(unittest.TestCase):
         o = {"id": "2", "titulo": "Razer BlackShark V2 HyperSpeed", "tienda": "Amazon", "precio": 83.99,
              "destino": "https://www.amazon.es/dp/B0CBRTBSNV", "asin": "B0CBRTBSNV", "categorias": ["auriculares"],
              "enlace": "https://www.chollometro.com/ofertas/x-2"}
-        entorno = {k: "" for k in ("SUPER_IA_URL", "SUPER_IA_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY")}
+        entorno = {k: "" for k in ("SUPER_IA_URL", "SUPER_IA_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY")}
         entorno["TELEGRAM_TOKEN"] = "t"
         with mock.patch.dict(os.environ, entorno), mock.patch.object(radar.urllib.request, "urlopen", f), \
                 mock.patch.object(radar, "telegram", lambda texto, **k: enviados.append((texto, k)) or True):
@@ -390,7 +390,7 @@ class TestConectorPrecioReal(unittest.TestCase):
         o = {"id": "2", "titulo": "Razer BlackShark V2 HyperSpeed", "tienda": "Amazon", "precio": 83.99,
              "destino": "https://www.amazon.es/dp/B0CBRTBSNV", "categorias": ["auriculares"],
              "enlace": "https://www.chollometro.com/ofertas/x-2"}
-        entorno = {k: "" for k in ("SUPER_IA_URL", "SUPER_IA_KEY", "GROQ_API_KEY", "OPENROUTER_API_KEY")}
+        entorno = {k: "" for k in ("SUPER_IA_URL", "SUPER_IA_KEY", "GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY")}
         entorno["TELEGRAM_TOKEN"] = "t"
         f = Falso({"check_offer_url": lambda a: {"product": "esto no es un objeto", "priceHistory": [1, 2]}})
         with mock.patch.dict(os.environ, entorno), mock.patch.object(radar.urllib.request, "urlopen", f), \

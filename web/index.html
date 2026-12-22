@@ -98,6 +98,10 @@ const estado = { datos: null, vista: "destacadas", cat: "", tienda: "", q: "" };
 const $ = s => document.querySelector(s);
 const norm = t => (t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
 const esc = t => String(t ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const safeUrl = u => {
+  const s = String(u ?? "").trim();
+  return /^https?:\/\//i.test(s) ? s : "";
+};
 
 function precio(n){
   if (n === null || n === undefined) return "";
@@ -133,7 +137,7 @@ async function cargar(){
 
   const chips = [{id:"", nombre:"Todo", emoji:"✨"}, ...d.categorias];
   $("#chips").innerHTML = chips.map(c =>
-    `<button class="chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===estado.cat}">${c.emoji} ${esc(c.nombre)}</button>`).join("");
+    `<button class="chip" data-cat="${esc(c.id)}" aria-pressed="${c.id===estado.cat}">${esc(c.emoji)} ${esc(c.nombre)}</button>`).join("");
 
   const tiendas = [...new Set([...d.destacadas, ...d.calentando].map(o => o.tienda).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es"));
   $("#tienda").innerHTML = `<option value="">Todas las tiendas</option>` +
@@ -160,11 +164,15 @@ function pintar(){
     const caliente = estado.vista === "destacadas" || (o.grados||0) >= d.grados_minimos;
     const icono = (o.categorias||[]).map(c => emojis[c]).filter(Boolean)[0] || "🛒";
     const k = o.keepa_veredicto;
-    const tienda = o.destino && !o.destino.includes("chollometro.com") ? o.destino : "";
+    const enlace = safeUrl(o.enlace);
+    const tienda = o.destino && !o.destino.includes("chollometro.com") ? safeUrl(o.destino) : "";
+    const imagen = safeUrl(o.imagen);
+    const keepa = safeUrl(o.keepa);
+    const prEnlace = o.precioreal ? safeUrl(o.precioreal.enlace) : "";
     return `<article class="tarjeta">
-      <div class="foto">${icono}${o.imagen ? `<img src="${esc(o.imagen)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
+      <div class="foto">${esc(icono)}${imagen ? `<img src="${esc(imagen)}" alt="" loading="lazy" onerror="this.remove()">` : ""}</div>
       <div>
-        <div class="titulo"><a href="${esc(o.enlace || tienda || "#")}" target="_blank" rel="noopener">${o.error_precio ? "⚠️ " : ""}${esc(o.titulo)}</a></div>
+        <div class="titulo"><a href="${esc(enlace || tienda || "#")}" target="_blank" rel="noopener">${o.error_precio ? "⚠️ " : ""}${esc(o.titulo)}</a></div>
         <div class="meta">
           ${o.grados != null ? `<span class="grados ${caliente?"":"frio"}">${Math.round(o.grados)}°</span>` : ""}
           ${o.precio != null ? `<span class="precio">${precio(o.precio)}</span>` : ""}
@@ -172,7 +180,7 @@ function pintar(){
           ${o.eur_tb ? `<span>💾 ${precio(o.eur_tb)}/TB</span>` : ""}
           ${o.tipo_hilo === "cupon" ? `<span>🎟️ Cupón</span>` : ""}
           ${o.tienda ? `<span>${/amazon/i.test(o.tienda) ? "🟠" : /aliexpress/i.test(o.tienda) ? "🔴" : "🏪"} ${esc(o.tienda)}</span>` : ""}
-          <span>${(o.categorias||[]).map(c => emojis[c]||"").join(" ")}</span>
+          <span>${(o.categorias||[]).map(c => esc(emojis[c]||"")).join(" ")}</span>
           <span>${hace(o.avisado || o.detectado)}</span>
         </div>
         ${o.codigo ? `<div class="meta" style="margin-top:6px">🏷️ Código: <span class="codigo">${esc(o.codigo)}</span></div>` : ""}
@@ -180,10 +188,10 @@ function pintar(){
         ${(o.precioreal_lineas||[]).map(t => `<div class="keepa">${esc(t)}</div>`).join("")}
         ${(o.advertencias||[]).map(a => `<div class="aviso">${esc(a)}</div>`).join("")}
         <div class="acciones">
-          ${o.enlace ? `<a class="boton" href="${esc(o.enlace)}" target="_blank" rel="noopener">${o.fuente ? "📰 " + esc(o.fuente) : "🔥 Chollometro"}</a>` : ""}
+          ${enlace ? `<a class="boton" href="${esc(enlace)}" target="_blank" rel="noopener">${o.fuente ? "📰 " + esc(o.fuente) : "🔥 Chollometro"}</a>` : ""}
           ${tienda ? `<a class="boton" href="${esc(tienda)}" target="_blank" rel="noopener">🛒 ${esc(o.tienda || "Tienda")}</a>` : ""}
-          ${o.keepa ? `<a class="boton" href="${esc(o.keepa)}" target="_blank" rel="noopener">📈 Keepa</a>` : ""}
-          ${o.precioreal && o.precioreal.enlace ? `<a class="boton" href="${esc(o.precioreal.enlace)}" target="_blank" rel="noopener">📊 PrecioReal</a>` : ""}
+          ${keepa ? `<a class="boton" href="${esc(keepa)}" target="_blank" rel="noopener">📈 Keepa</a>` : ""}
+          ${prEnlace ? `<a class="boton" href="${esc(prEnlace)}" target="_blank" rel="noopener">📊 PrecioReal</a>` : ""}
         </div>
       </div></article>`;
   }).join("");
